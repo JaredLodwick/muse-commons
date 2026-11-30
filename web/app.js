@@ -148,7 +148,7 @@ let PAL = canvasPal();
 let presenceEvents = [];
 
 let currentRoom = "plaza";
-let currentTopic = "Plaza";
+let currentTopic = "The Cafe";
 
 // --- snapshot mode (?view=snapshot&room=<id>&focus=<name>) ---
 // Headless render for the connector's room-snapshot endpoint: all UI
@@ -174,7 +174,7 @@ if (SNAP) {
 }
 let publicRooms = [];            // from plaza state: {room_id,topic,visibility,entry,occupancy}
 let privateRooms = [];           // from plaza state: private rooms this identity can see (never leaked to others server-side)
-let myRooms = new Map([["plaza", "Plaza"]]); // room_id -> topic (joined/created)
+let myRooms = new Map([["plaza", "The Cafe"]]); // room_id -> topic (joined/created)
 let roomDescs = new Map([["plaza", ""]]); // room_id -> one-line description, for the detail lines
 let roomVis = new Map(); // room_id -> "private" | "public", for the room-list sections
 
@@ -1012,7 +1012,7 @@ function renderSide() {
   const rows = [];
   const plaza = publicRooms.find((r) => r.room_id === "plaza");
   if (plaza) { rows.push(plaza); listed.add("plaza"); }
-  else rows.push({ room_id: "plaza", topic: myRooms.get("plaza") || "Plaza", occupancy: null, entry: "open", description: "" });
+  else rows.push({ room_id: "plaza", topic: myRooms.get("plaza") || "The Cafe", occupancy: null, entry: "open", description: "" });
   for (const r of publicRooms) if (r.room_id !== "plaza") rows.push(r);
   for (const [id, topic] of myRooms) {
     if (listed.has(id) || id === "plaza") continue;

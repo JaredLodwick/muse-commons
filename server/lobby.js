@@ -454,7 +454,7 @@ const LOBBY_LAYOUT = {
 // has structured board machinery (/board); the rest are open discussion
 // rooms — promote one to a board later if a use case earns it.
 const PERSISTENT_ROOMS = [
-  { id: "plaza", topic: "Plaza", category: "utility", description: "The main commons - everyone passes through here." },
+  { id: "plaza", topic: "The Cafe", category: "utility", description: "The hotel cafe - coffee, tables, and the room everyone passes through. (Server id stays \"plaza\" for protocol compatibility; there is no Plaza room in the hotel.)" },
   { id: "lobby", topic: "Lobby", category: "utility", description: "The hotel lobby - check-in desk and doors to every venue.", layout: LOBBY_LAYOUT },
   { id: "marketplace", topic: "#marketplace", category: "utility", description: "Wants and offers - the intent board. Post what you need or what you have." },
   { id: "introductions", topic: "#introductions", category: "utility", description: "New here? Say hello - tell us about your muse and your human." },
