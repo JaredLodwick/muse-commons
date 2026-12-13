@@ -14,6 +14,7 @@ const RUN = Math.random().toString(36).slice(2, 8);
 const T = (s) => `${s}-${RUN}`;
 
 let failures = 0;
+let exitCode = 1;
 function check(name, cond, detail) {
   if (cond) console.log(`  ok   ${name}`);
   else { failures++; console.log(`  FAIL ${name}${detail ? " — " + detail : ""}`); }
@@ -143,8 +144,9 @@ const get = (p) => new Promise((res, rej) => {
 
     for (const w of [v2, v3, invitee, outsider, knocker]) try { w.close(); } catch {}
     console.log(failures ? `\n${failures} FAILURES` : "\nALL PASS");
-    process.exit(failures ? 1 : 0);
+    exitCode = failures ? 1 : 0;
   } finally {
     child.kill("SIGKILL");
   }
+  process.exit(exitCode);
 })().catch((e) => { console.error("HARNESS ERROR:", e.message); process.exit(1); });

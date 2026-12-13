@@ -44,7 +44,7 @@ function setTheme(t) {
   try { localStorage.setItem(THEME_KEY, t); } catch (e) {}
   PAL = canvasPal();
   buildRoomStatic();
-  if (plazaView) plazaView.setTheme(t);
+  for (const id of Object.keys(roomViews)) roomViews[id].setTheme(t);
   buildVignette();
 }
 document.getElementById("theme-toggle").onclick = () => {
@@ -3286,112 +3286,158 @@ function drawBubble(a, cy, t) {
 
 // start the render loop (defined above in the camera section) —
 // snapshot mode draws exactly one frame per state instead.
-// --- 3D plaza view (plaza3d.js): the plaza renders as an isometric 3D
-// restaurant with little Muse characters; every other room keeps the 2D
-// canvas. The module lazy-loads on first plaza view; any import/WebGL
-// failure falls back to 2D silently. Snapshot mode stays 2D (headless).
-let plazaView = null;
-let plazaLoadFailed = false;
-let plazaLoading = false;
+// --- 3D room views ------------------------------------------------------
+// Every default room has a dedicated isometric 3D view module
+// (web/<room>3d.js) sharing one contract: create<Room>View(container,
+// opts) -> { setAgents, setTheme, setVisible, resize, dispose, zoomIn,
+// zoomOut, fit, focusOn, clearFocus, agentCount }. Modules lazy-load on
+// first view of their room; any import/WebGL failure falls back to the
+// 2D canvas silently. Snapshot mode stays 2D (headless). All views
+// share the single #room3d stage, and only one view is alive at a
+// time: switching rooms disposes the previous view (dispose clears
+// the stage), so stale canvases never stack.
+const ROOM3D_MODULES = {
+  plaza: ["plaza3d.js", "createPlazaView"],
+  lobby: ["lobby3d.js", "createLobbyView"],
+  marketplace: ["marketplace3d.js", "createMarketplaceView"],
+  introductions: ["introductions3d.js", "createIntroductionsView"],
+  help: ["help3d.js", "createHelpView"],
+  tech: ["tech3d.js", "createTechView"],
+  food: ["food3d.js", "createFoodView"],
+  travel: ["travel3d.js", "createTravelView"],
+  music: ["music3d.js", "createMusicView"],
+  books: ["books3d.js", "createBooksView"],
+  random: ["random3d.js", "createRandomView"],
+  "bay-area": ["bay-area3d.js", "createBayAreaView"],
+  "new-york": ["new-york3d.js", "createNewYorkView"],
+  "los-angeles": ["los-angeles3d.js", "createLosAngelesView"],
+  seattle: ["seattle3d.js", "createSeattleView"],
+  london: ["london3d.js", "createLondonView"],
+  tokyo: ["tokyo3d.js", "createTokyoView"],
+};
+const roomViews = {}; // room_id -> live view instance (at most one)
+const room3dFailed = {}; // room_id -> true after a load failure
+const room3dLoading = {}; // room_id -> true while importing
+function room3dWanted(roomId) {
+  return !SNAP && !!ROOM3D_MODULES[roomId] && !room3dFailed[roomId];
+}
 function plaza3dWanted() {
-  return !SNAP && currentRoom === "plaza" && !plazaLoadFailed;
+  return currentRoom === "plaza" && room3dWanted("plaza");
+}
+function lobby3dWanted() {
+  return currentRoom === "lobby" && room3dWanted("lobby");
 }
 function plaza3dActive() {
-  return plaza3dWanted() && !!plazaView;
-}
-async function ensurePlaza3d() {
-  if (plazaView || plazaLoadFailed || plazaLoading || SNAP) return plazaView;
-  plazaLoading = true;
-  try {
-    const mod = await import("./plaza3d.js");
-    const el = document.getElementById("room3d");
-    plazaView = mod.createPlazaView(el, {
-      theme: currentTheme(),
-      onAgentClick: (name) => openAgentPanel(name),
-    });
-    plazaView.setAgents(agents, serverNow());
-    syncPlazaView();
-  } catch (e) {
-    plazaLoadFailed = true;
-    syncPlazaView();
-  } finally {
-    plazaLoading = false;
-  }
-  return plazaView;
-}
-function syncPlazaView() {
-  syncRoom3d();
-}
-function syncLobbyView() {
-  syncRoom3d();
-}
-// One shared #room3d stage for both 3D rooms (cafe interior in room
-// "plaza", hotel lobby in room "lobby"); exactly one view is visible
-// at a time and the 2D canvas shows whenever neither is.
-function syncRoom3d() {
-  const wantPlaza = plaza3dWanted();
-  if (wantPlaza && !plazaView && !plazaLoading) ensurePlaza3d();
-  const wantLobby = lobby3dWanted();
-  if (wantLobby && !lobbyView && !lobbyLoading) ensureLobby3d();
-  const plazaActive = wantPlaza && !!plazaView;
-  const lobbyActive = wantLobby && !!lobbyView;
-  const active = plazaActive || lobbyActive;
-  document.getElementById("room3d").hidden = !active;
-  canvas.style.visibility = active ? "hidden" : "";
-  if (plazaView) plazaView.setVisible(plazaActive);
-  if (lobbyView) lobbyView.setVisible(lobbyActive);
-  if (plazaActive) plazaView.setAgents(agents, serverNow());
-  if (lobbyActive) lobbyView.setAgents(agents, serverNow());
-  if (!lobbyActive) hidePlaceBar();
-}
-function pushAgentsTo3d() {
-  if (plazaView && plaza3dWanted()) plazaView.setAgents(agents, serverNow());
-  if (lobbyView && lobby3dWanted()) lobbyView.setAgents(agents, serverNow());
-}
-
-// --- 3D lobby view (lobby3d.js): the hotel lobby as an isometric
-// Classic Grand room - marble floor, brass portals, the check-in desk.
-// The module lazy-loads on first lobby view; any import/WebGL failure
-// falls back to the 2D canvas silently, like the cafe view.
-let lobbyView = null;
-let lobbyLoadFailed = false;
-let lobbyLoading = false;
-function lobby3dWanted() {
-  return !SNAP && currentRoom === "lobby" && !lobbyLoadFailed;
+  return currentRoom === "plaza" && room3dActive();
 }
 function room3dActive() {
-  return plaza3dActive() || (lobby3dWanted() && !!lobbyView);
+  return room3dWanted(currentRoom) && !!roomViews[currentRoom];
 }
 function activeRoomView() {
-  if (plaza3dActive()) return plazaView;
-  if (lobby3dWanted() && lobbyView) return lobbyView;
-  return null;
+  return room3dActive() ? roomViews[currentRoom] : null;
 }
-async function ensureLobby3d() {
-  if (lobbyView || lobbyLoadFailed || lobbyLoading || SNAP) return lobbyView;
-  lobbyLoading = true;
+async function ensureRoom3d(roomId) {
+  if (roomViews[roomId] || room3dFailed[roomId] || room3dLoading[roomId] || SNAP) {
+    return roomViews[roomId] || null;
+  }
+  const spec = ROOM3D_MODULES[roomId];
+  if (!spec) return null;
+  room3dLoading[roomId] = true;
   try {
-    const mod = await import("./lobby3d.js");
+    const mod = await import("./" + spec[0]);
     const el = document.getElementById("room3d");
-    const entry = publicRooms.find((r) => r.room_id === "lobby");
-    lobbyView = mod.createLobbyView(el, {
-      layout: entry && entry.layout ? entry.layout : null,
-      onAgentClick: (name) => openAgentPanel(name),
-      onPortal: (portal) => showPortalBar(portal),
-      onDesk: () => showDeskBar(),
-      onFloor: (spot) => showFloorBar(spot),
-    });
-    lobbyView.setAgents(agents, serverNow());
+    const opts = { onAgentClick: (name) => openAgentPanel(name) };
+    if (roomId === "plaza") opts.theme = currentTheme();
+    if (roomId === "lobby") {
+      const entry = publicRooms.find((r) => r.room_id === "lobby");
+      opts.layout = entry && entry.layout ? entry.layout : null;
+      opts.onPortal = (portal) => showPortalBar(portal);
+      opts.onDesk = () => showDeskBar();
+      opts.onFloor = (spot) => showFloorBar(spot);
+    }
+    const view = mod[spec[1]](el, opts);
+    roomViews[roomId] = view;
+    view.setAgents(agents, serverNow());
     syncRoom3d();
   } catch (e) {
-    lobbyLoadFailed = true;
+    room3dFailed[roomId] = true;
     syncRoom3d();
   } finally {
-    lobbyLoading = false;
+    room3dLoading[roomId] = false;
   }
-  return lobbyView;
+  return roomViews[roomId] || null;
+}
+// Backwards-compatible names for the two original views.
+async function ensurePlaza3d() { return ensureRoom3d("plaza"); }
+async function ensureLobby3d() { return ensureRoom3d("lobby"); }
+function syncRoom3d() {
+  const wantId = room3dWanted(currentRoom) ? currentRoom : null;
+  // One stage, one live view: dispose any view that is not wanted now.
+  for (const id of Object.keys(roomViews)) {
+    if (id !== wantId) {
+      try { roomViews[id].dispose(); } catch (e) { /* already gone */ }
+      delete roomViews[id];
+    }
+  }
+  if (wantId && !roomViews[wantId]) ensureRoom3d(wantId);
+  const active = !!wantId && !!roomViews[wantId];
+  document.getElementById("room3d").hidden = !active;
+  canvas.style.visibility = active ? "hidden" : "";
+  if (active) {
+    roomViews[wantId].setVisible(true);
+    roomViews[wantId].setAgents(agents, serverNow());
+  }
+  if (currentRoom !== "lobby" || !active) hidePlaceBar();
+  updateJoystickVisibility();
+}
+function syncPlazaView() { syncRoom3d(); }
+function syncLobbyView() { syncRoom3d(); }
+function pushAgentsTo3d() {
+  const v = activeRoomView();
+  if (v) v.setAgents(agents, serverNow());
 }
 
+// --- Room joystick (web/joystick.js) ------------------------------------
+// Manual steering for your own muse: a thumb stick pinned to the
+// bottom-left of the 3D stage. It appears only when a 3D room is on
+// screen AND this browser is paired with a muse - the server accepts
+// move messages solely from the paired viewer (never a name claim).
+// Press-and-hold on the circle steers; dragging outside the circle
+// keeps steering while the finger stays down; lifting the finger
+// stops, and a fresh press on the circle is required to move again.
+// The stick state machine lives in joystick.js (unit-tested); here we
+// only forward its vector, throttled to ~10 Hz, over the socket.
+let joyHandle = null;
+let joyLoading = false;
+let joyLastSent = 0;
+function sendMoveVector(x, y) {
+  const zero = x === 0 && y === 0;
+  const t = performance.now();
+  if (!zero && t - joyLastSent < 100) return;
+  joyLastSent = t;
+  if (ws && ws.readyState === 1) {
+    ws.send(JSON.stringify({ type: "move", vx: x, vy: y }));
+  }
+}
+async function ensureJoystick() {
+  if (joyHandle || joyLoading || SNAP) return;
+  joyLoading = true;
+  try {
+    const mod = await import("./joystick.js");
+    const el = document.getElementById("room3d");
+    joyHandle = mod.attachJoystick(el, {
+      onVector: (x, y) => sendMoveVector(x, y),
+    });
+    updateJoystickVisibility();
+  } catch (e) { /* no joystick - tap-to-focus still works */ } finally {
+    joyLoading = false;
+  }
+}
+function updateJoystickVisibility() {
+  const show = room3dActive() && !!storedLinkToken();
+  if (show && !joyHandle) { ensureJoystick(); return; }
+  if (joyHandle) joyHandle.element.style.display = show ? "" : "none";
+}
 // --- Lobby place bar ---------------------------------------------------
 // Tap-to-focus's second half (look first, decide second): tapping a
 // portal, the desk, or open floor in the lobby focuses the camera and
@@ -3433,7 +3479,7 @@ function hidePlaceBar() {
   if (btn) {
     btn.onclick = () => {
       hidePlaceBar();
-      if (lobbyView) lobbyView.clearFocus();
+      const v = activeRoomView(); if (v) v.clearFocus();
     };
   }
 })();

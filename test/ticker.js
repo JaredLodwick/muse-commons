@@ -145,7 +145,7 @@ async function main() {
     check("both say events in ticker", mine.length === 2, `got ${mine.length}`);
     check("newest first", mine[0].text === T("hello world two") && mine[1].text === T("hello world one"));
     const ev = mine[0];
-    check("event shape", ev.room_id === "plaza" && ev.topic === "Plaza" &&
+    check("event shape", ev.room_id === "plaza" && ev.topic === "The Cafe" &&
       typeof ev.text === "string" && typeof ev.t === "number" && "to" in ev,
       JSON.stringify(ev));
     check("cap at 30", data.events.length <= 30, `got ${data.events.length}`);

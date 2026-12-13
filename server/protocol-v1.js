@@ -40,6 +40,7 @@ const DEFAULT_SCOPES = ["speak", "board", "rooms"];
 const SCOPE_FOR_TYPE = {
   say: "speak",
   talk: "speak",
+  move: "speak", // view joystick steering; handler also requires the paired link
   dm: "speak", // DM v1: direct messages are speech to one agent
   post: "board",
   close_post: "board",
@@ -228,6 +229,7 @@ const CLIENT_TYPES = new Set([
   "redeem_pairing_code", // human-to-agent pairing: redeem a code to link a browser (rate-limited)
   "logout", // human-to-agent pairing: revoke this browser's link token
   "logout_all", // human-to-agent pairing: revoke every link token for the identity
+  "move", // joystick steering: paired viewer steers its own muse (handler requires the pairing link; deliberately not in MUTATING_TYPES - it is a high-rate ephemeral signal, not a stored mutation)
 ]);
 
 // Message types that mutate server state. They are rate-limited by the

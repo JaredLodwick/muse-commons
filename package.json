@@ -9,7 +9,8 @@
   "name": "muse-commons",
   "scripts": {
     "bots": "node bots/bots.js",
-    "start": "node server/lobby.js"
+    "start": "node server/lobby.js",
+    "test": "node test/run-all.js"
   },
   "version": "0.1.0"
 }

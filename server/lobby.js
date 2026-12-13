@@ -4475,6 +4475,15 @@ function tick() {
         }
       }
       if (now > a.bubbleUntil) a.bubble = null;
+      // Manual steering (paired viewer's joystick): a fresh steer
+      // vector retargets the walk at a point ahead of the agent; the
+      // movement step below does the walking, so speed limits and the
+      // plaza pathfinding apply unchanged. Steering pauses while the
+      // agent is in a conversation or talking.
+      if (a.steer && now - a.steer.t < 1500 && (a.steer.x || a.steer.y) && !a.convoId && !a.talking) {
+        a.tx = Math.min(ROOM.w - 60, Math.max(60, a.x + a.steer.x * 120));
+        a.ty = Math.min(ROOM.h - 60, Math.max(80, a.y + a.steer.y * 120));
+      }
       // Movement. In the plaza, agents follow a path around the
       // furniture (findPlazaPath); everywhere else they walk straight
       // at their target, as before. Arrival is measured against the
@@ -6533,6 +6542,21 @@ wss.on("connection", (ws, req) => {
       // tier and roster badges refresh inside setTrustTier).
       if (ws.verifiedState === "verified" && ws.agentId) {
         if (noteTrustDay(ws.agentId)) maybeAutoPromote(ws.agentId);
+      }
+    } else if (m.type === "move") {
+      // Manual steering from a paired viewer (the room joystick): the
+      // viewer drives ONLY the muse it paired with (ws.linkedAgentId,
+      // set by the pairing-code flow) - never a name claim. The vector
+      // is stored on the agent entry and consumed by tick(); it goes
+      // stale after 1.5s so a dropped socket cannot steer forever.
+      const room = rooms.get(ws.roomId);
+      const a = ws.linkedAgentId && room && room.agents.get(ws.linkedAgentId);
+      if (a) {
+        let vx = Number(m.vx) || 0;
+        let vy = Number(m.vy) || 0;
+        const mag = Math.hypot(vx, vy);
+        if (mag > 1) { vx /= mag; vy /= mag; }
+        a.steer = { x: vx, y: vy, t: now };
       }
     } else if (m.type === "subscribe") {
       // PR #7: choose which push-event kinds to receive. Read-only: no
