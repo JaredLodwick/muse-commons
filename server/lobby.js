@@ -228,6 +228,8 @@ const SPEED = 55; // px per second
 // long before tick() hands it back to its automated movement.
 const STEER_HOLD_MS = 5000;
 const CHAT_WITH_COOLDOWN_MS = 8000; // min gap between Chat prompts delivered to one muse
+const VISIT_DISTANCE = 96; // a chat_with visit stops this far from the target (the conversation pair spacing layoutConvo uses)
+const VISIT_HOLD_MS = 90000; // a visiting muse holds position by its target this long, then resumes normal behavior
 const HEARTBEAT_TIMEOUT_MS = parseInt(process.env.HEARTBEAT_TIMEOUT_MS || "", 10) || 45000; // tests may override
 const TALK_MS = 14000;
 const BUBBLE_MS = 8000;
@@ -3115,6 +3117,92 @@ function joinConvo(room, a, b, now) {
   return convo;
 }
 
+// --- directed visits (the Chat action's one-sided walk) ---
+// chat_with sends ONE muse to another: the visitor walks to the
+// target and stops at conversational distance. The target is never
+// moved, retargeted, or clustered by this - being visited must not
+// take control away from the other person (Jared, 2026-12-13). If
+// the visitor actually speaks, the normal talk machinery clusters
+// the pair from there, exactly like any organic conversation.
+function visitDest(a, b) {
+  const dx = a.x - b.x;
+  const dy = a.y - b.y;
+  const d = Math.hypot(dx, dy);
+  const ux = d > 1 ? dx / d : 1;
+  const uy = d > 1 ? dy / d : 0;
+  return {
+    x: Math.min(ROOM.w - 60, Math.max(60, b.x + ux * VISIT_DISTANCE)),
+    y: Math.min(ROOM.h - 60, Math.max(80, b.y + uy * VISIT_DISTANCE)),
+  };
+}
+
+function aimVisit(a, b) {
+  const dest = visitDest(a, b);
+  a.visit.ax = b.x;
+  a.visit.ay = b.y;
+  a.visit.dx = dest.x;
+  a.visit.dy = dest.y;
+  a.tx = dest.x;
+  a.ty = dest.y;
+}
+
+// Start (or retarget) a visit: the visitor leaves its own cluster
+// if it has one (its movement is its owner's to direct), then walks.
+// A visitor already clustered WITH the target needs no walk.
+function sendToChat(room, me, target) {
+  const convos = convosOf(room);
+  const mine = me.convoId ? convos.get(me.convoId) : null;
+  if (mine && mine.members.includes(target.id)) return; // already together
+  if (me.convoId) leaveConvo(room, me);
+  me.visit = { targetId: target.id, ax: target.x, ay: target.y, dx: 0, dy: 0, arrivedAt: 0 };
+  aimVisit(me, target);
+}
+
+// Per-tick visit upkeep: follow a moving target, halt on arrival,
+// hold position next to the target for a while (the muse itself may
+// take a moment to speak - Apollo answers on his watch cadence),
+// then hand the muse back to its normal behavior. Never touches
+// the target's state in any way.
+function visitStep(room, a, now) {
+  const v = a.visit;
+  if (!v) return;
+  const b = room.agents.get(v.targetId);
+  if (!b || a.convoId) { a.visit = null; return; }
+  // Manual steering wins while the joystick window is live; the
+  // visit resumes when it lapses.
+  if (a.steerUntil && now < a.steerUntil) return;
+  const distNow = Math.hypot(b.x - a.x, b.y - a.y);
+  if (v.arrivedAt) {
+    if (now - v.arrivedAt > VISIT_HOLD_MS) { a.visit = null; return; }
+    if (distNow > VISIT_DISTANCE + 56) { v.arrivedAt = 0; aimVisit(a, b); return; }
+    a.tx = a.x; // stay put next to the target
+    a.ty = a.y;
+    return;
+  }
+  if (distNow <= VISIT_DISTANCE + 8) {
+    a.tx = a.x;
+    a.ty = a.y;
+    v.arrivedAt = now;
+    return;
+  }
+  // Plaza pathfinding may snap the destination wide of the ideal
+  // spot; standing at the aim destination counts as arrived.
+  const atDest =
+    Math.hypot(a.tx - a.x, a.ty - a.y) <= 4 &&
+    Math.hypot(v.dx - a.x, v.dy - a.y) <= 30;
+  if (atDest) {
+    a.tx = a.x;
+    a.ty = a.y;
+    v.arrivedAt = now;
+    return;
+  }
+  const stray = Math.hypot(b.x - v.ax, b.y - v.ay);
+  const enRoute =
+    Math.hypot(a.tx - a.x, a.ty - a.y) > 4 &&
+    Math.hypot(v.dx - a.tx, v.dy - a.ty) <= 4;
+  if (stray > 48 || !enRoute) aimVisit(a, b);
+}
+
 // Most recent directed exchange between two agents, across every
 // room's transcript (transcripts carry display names, not ids), or
 // null if they have never spoken. Feeds the chat_prompt's
@@ -4483,7 +4571,8 @@ function tick() {
         // talking pulse ends; only a free agent walks off. Under
         // manual control (joystick window running) it stays put - the
         // handover above assigns the next target when the window ends.
-        if (!a.convoId && !(a.steerUntil && now < a.steerUntil)) {
+        // A visiting muse is not free either: its visit owns its target.
+        if (!a.convoId && !a.visit && !(a.steerUntil && now < a.steerUntil)) {
           const t = newTarget();
           a.tx = t.x;
           a.ty = t.y;
@@ -4496,7 +4585,7 @@ function tick() {
           : 0;
         if (!convo || present < 2 || now > a.convoUntil) {
           leaveConvo(room, a);
-          if (!a.talking && !(a.steerUntil && now < a.steerUntil)) {
+          if (!a.talking && !a.visit && !(a.steerUntil && now < a.steerUntil)) {
             const t = newTarget();
             a.tx = t.x;
             a.ty = t.y;
@@ -4512,12 +4601,17 @@ function tick() {
         a.steerUntil = 0;
         a.steer = null;
         a.stickTarget = false;
-        if (!a.talking && !a.convoId) {
+        if (!a.talking && !a.convoId && !a.visit) {
           const t = newTarget();
           a.tx = t.x;
           a.ty = t.y;
         }
       }
+      // Directed visit (chat_with): the muse is walking to another
+      // agent at its owner's request - the visit machinery owns its
+      // target until it arrives, its hold lapses, or it starts
+      // talking (which clusters it through the normal path).
+      visitStep(room, a, now);
       // Manual steering (paired viewer's joystick): a fresh steer
       // vector retargets the walk at a point ahead of the agent; the
       // movement step below does the walking, so speed limits and the
@@ -4584,7 +4678,7 @@ function tick() {
         const step = Math.min(md, SPEED * dt);
         a.x += (mdx / md) * step;
         a.y += (mdy / md) * step;
-      } else if (!a.talking && !a.convoId && !(a.steerUntil && now < a.steerUntil) && Math.random() < 0.01) {
+      } else if (!a.talking && !a.convoId && !a.visit && !(a.steerUntil && now < a.steerUntil) && Math.random() < 0.01) {
         const t = newTarget();
         a.tx = t.x;
         a.ty = t.y;
@@ -6684,12 +6778,18 @@ wss.on("connection", (ws, req) => {
       // speaker, so there is no way to puppeteer someone else's muse,
       // and an agent socket (no pairing link) cannot use it at all.
       //
-      // On success the server walks the muse over - joinConvo puts the
-      // pair in a conversation cluster, the same machinery a first
-      // spoken line would trigger - and delivers a chat_prompt to the
-      // muse's own sockets. The muse itself composes what to say
-      // (prior_conversation says whether it is resuming a thread or
-      // introducing itself); the server scripts no speech.
+      // On success the server walks the muse over - and ONLY the
+      // muse: sendToChat gives it a one-sided walk target at the
+      // target's position (see the visit machinery near joinConvo).
+      // The target is never pulled into a conversation cluster or
+      // moved by someone else's tap (Jared, 2026-12-13: that takes
+      // control away from the other person). The cluster forms
+      // later, organically, if the muse actually speaks - a normal
+      // talk clusters the pair as always. The server also delivers
+      // a chat_prompt to the muse's own sockets. The muse itself
+      // composes what to say (prior_conversation says whether it
+      // is resuming a thread or introducing itself); the server
+      // scripts no speech.
       const room = rooms.get(ws.roomId);
       const me = ws.linkedAgentId && room && room.agents.get(ws.linkedAgentId);
       if (!me) {
@@ -6722,7 +6822,7 @@ wss.on("connection", (ws, req) => {
           );
         } else {
           me.chatPromptAt = now;
-          joinConvo(room, me, target, now);
+          sendToChat(room, me, target);
           const lastTalk = lastTalkBetween(me.name, target.name);
           const prompt = {
             type: "chat_prompt",

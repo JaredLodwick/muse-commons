@@ -6,9 +6,14 @@
 // only from the paired viewer socket (ws.linkedAgentId, set by the
 // pairing-code flow) and only ever directs THAT muse - the message
 // names a target, never the speaker, so forged from/muse fields are
-// inert. On success the server walks the muse over (conversation
-// cluster) and delivers {type:"chat_prompt", with, prior_conversation}
-// to the muse's own sockets; the muse composes its own speech.
+// inert. On success the server walks the muse over - ONE-SIDED: only
+// the requester's muse moves, stopping at conversational distance
+// from the target; the target is never moved, retargeted, or pulled
+// into a conversation cluster by someone else's tap (Jared,
+// 2026-12-13). The cluster forms later, organically, if the muse
+// actually speaks. The server delivers {type:"chat_prompt", with,
+// prior_conversation} to the muse's own sockets; the muse composes
+// its own speech.
 //
 // Spawns a real lobby child (ALLOW_UNVERIFIED=1 so the target and the
 // bystander can be plain hellos) plus a fixture manifest server for
@@ -102,17 +107,18 @@ function promptCollector(ws) {
   });
   return prompts;
 }
-// Track the conversation-cluster ids of two agents from state frames.
-function convoTracker(ws) {
-  const track = { convo: {} };
+// Track positions and conversation-cluster ids from state frames.
+function agentTracker(ws) {
+  const track = { agents: {} }; // name -> {x, y, convo}
   ws.on("message", (raw) => {
     let m; try { m = JSON.parse(raw); } catch { return; }
     if (m.type === "state" && Array.isArray(m.agents)) {
-      for (const a of m.agents) track.convo[a.name] = a.convo;
+      for (const a of m.agents) track.agents[a.name] = { x: a.x, y: a.y, convo: a.convo };
     }
   });
   return track;
 }
+const dist = (p, q) => Math.hypot(p.x - q.x, p.y - q.y);
 
 async function verifiedAgent() {
   const ws = await rawSocket();
@@ -146,6 +152,10 @@ async function plainAgent(name) {
   return { ws, hello };
 }
 
+const RUN = Math.random().toString(36).slice(2, 7);
+const TARGET = `TargetMuse-${RUN}`;
+const OTHER = `OtherMuse-${RUN}`;
+
 async function main() {
   await new Promise((r) => fixture.listen(FIXTURE_PORT, "127.0.0.1", r));
   const child = startLobby();
@@ -156,15 +166,19 @@ async function main() {
 
     const { ws: museWs, agent } = await verifiedAgent();
     check("verified muse admitted", !!agent && !agent.error, agent && agent.error);
-    const beat = setInterval(() => { try { museWs.send(JSON.stringify({ type: "heartbeat" })); } catch {} }, 5000);
     const musePrompts = promptCollector(museWs);
-    const convos = convoTracker(museWs);
+    const track = agentTracker(museWs);
 
-    const { ws: targetWs } = await plainAgent("TargetMuse");
+    const { ws: targetWs } = await plainAgent(TARGET);
     const targetPrompts = promptCollector(targetWs);
-    const { ws: otherWs } = await plainAgent("OtherMuse");
+    const { ws: otherWs } = await plainAgent(OTHER);
     const otherPrompts = promptCollector(otherWs);
     check("target and bystander muses are in the room", true);
+    const beat = setInterval(() => {
+      for (const w of [museWs, targetWs, otherWs]) {
+        try { w.send(JSON.stringify({ type: "heartbeat" })); } catch {}
+      }
+    }, 5000);
 
     // Pair a viewer to ChatMuse.
     const codeResp = await sendAndWait(museWs, { type: "request_pairing_code" }, ["pairing_code", "error"]);
@@ -182,34 +196,77 @@ async function main() {
     const anonWs = await rawSocket();
     await sendAndWait(anonWs, { type: "hello", kind: "viewer", room: "plaza" }, ["hello_ok", "error"]);
 
+    // Setup for the movement checks: TargetMuse and OtherMuse are in
+    // an ORGANIC conversation cluster (a real talk did that - allowed
+    // and unchanged). Their cluster parks TargetMuse at a stable
+    // slot, which makes "the tap did not move the target" observable:
+    // any cluster yank or retarget by chat_with would show up as a
+    // convo change or a walk away from the slot.
+    otherWs.send(JSON.stringify({ type: "talk", from: OTHER, to: TARGET, text: "settling in over here" }));
+    let clusterId = null;
+    for (let i = 0; i < 40 && !clusterId; i++) {
+      await sleep(250);
+      const t = track.agents[TARGET], o = track.agents[OTHER];
+      if (t && o && t.convo && t.convo === o.convo) clusterId = t.convo;
+    }
+    check("organic talk clusters target and bystander", !!clusterId, JSON.stringify(track.agents));
+    // Wait for TargetMuse to reach its slot and stop.
+    let slot = null;
+    for (let i = 0; i < 40; i++) {
+      const a = track.agents[TARGET];
+      await sleep(400);
+      const b = track.agents[TARGET];
+      if (a && b && dist(a, b) <= 2) { slot = { x: b.x, y: b.y }; break; }
+    }
+    check("target is parked at its cluster slot", !!slot, JSON.stringify(track.agents[TARGET]));
+
     // 1. Paired chat_with: ack to the viewer, prompt to the muse, and
-    //    no prior conversation (they have never spoken).
+    //    no prior conversation (ChatMuse and TargetMuse never spoke -
+    //    the cluster above is OtherMuse's conversation, not theirs).
     const t0 = Date.now();
-    const ack = await sendAndWait(viewerWs, { type: "chat_with", to: "TargetMuse" }, ["chat_started", "error"]);
-    check("paired viewer gets chat_started", ack.type === "chat_started" && ack.with === "TargetMuse", JSON.stringify(ack).slice(0, 120));
+    const ack = await sendAndWait(viewerWs, { type: "chat_with", to: TARGET }, ["chat_started", "error"]);
+    check("paired viewer gets chat_started", ack.type === "chat_started" && ack.with === TARGET, JSON.stringify(ack).slice(0, 120));
     await sleep(300);
     check("muse receives the chat_prompt", musePrompts.length === 1, `prompts=${musePrompts.length}`);
     if (musePrompts.length) {
       const p = musePrompts[0];
-      check("prompt names the target", p.with === "TargetMuse" && !!p.with_id, JSON.stringify(p).slice(0, 160));
+      check("prompt names the target", p.with === TARGET && !!p.with_id, JSON.stringify(p).slice(0, 160));
       check("prompt says no prior conversation", p.prior_conversation === false && p.last_talk_t === null, JSON.stringify(p).slice(0, 160));
       check("prompt is marked as from the paired viewer", p.requested_by === "paired_viewer", p.requested_by);
       check("prompt is for this room", p.room_id === "plaza", p.room_id);
     }
     check("target receives no prompt", targetPrompts.length === 0, `prompts=${targetPrompts.length}`);
 
-    // 2. The server walks the muse over: both land in one conversation
-    //    cluster (state carries the shared convo id).
-    let clustered = false;
-    for (let i = 0; i < 20 && !clustered; i++) {
+    // 2. The one-sided walk: the muse ends up at conversational
+    //    distance from the target, while the target is untouched -
+    //    same cluster, same slot, never clustered with the visitor.
+    const startDist = dist(track.agents.ChatMuse, track.agents[TARGET]);
+    let arrived = false, targetHeld = true, noYank = true;
+    for (let i = 0; i < 60; i++) {
       await sleep(250);
-      const c = convos.convo;
-      clustered = !!c.ChatMuse && c.ChatMuse === c.TargetMuse;
+      const me = track.agents.ChatMuse, tg = track.agents[TARGET];
+      if (!me || !tg) continue;
+      if (tg.convo !== clusterId) noYank = false;
+      if (slot && dist(tg, slot) > 6) targetHeld = false;
+      if (me.convo) noYank = false; // the visitor must not be clustered by the tap either
+      if (dist(me, tg) <= 125) { arrived = true; break; }
     }
-    check("muse and target share a conversation cluster", clustered, JSON.stringify(convos.convo));
+    check("muse walks to conversational distance of the target", arrived,
+      `start=${Math.round(startDist)} now=${JSON.stringify(track.agents.ChatMuse)} vs ${JSON.stringify(track.agents[TARGET])}`);
+    check("target was never pulled out of its own cluster", noYank,
+      `target convo=${track.agents[TARGET] && track.agents[TARGET].convo} cluster=${clusterId} muse convo=${track.agents.ChatMuse && track.agents.ChatMuse.convo}`);
+    check("target never left its slot", targetHeld,
+      `slot=${JSON.stringify(slot)} now=${JSON.stringify(track.agents[TARGET])}`);
+    // And the visitor holds position by the target (does not wander
+    // off the moment it arrives).
+    const visitSpot = { ...track.agents.ChatMuse };
+    await sleep(2000);
+    check("visitor holds position by the target after arriving",
+      dist(track.agents.ChatMuse, visitSpot) <= 25 && dist(track.agents.ChatMuse, track.agents[TARGET]) <= 140,
+      `was=${JSON.stringify(visitSpot)} now=${JSON.stringify(track.agents.ChatMuse)}`);
 
     // 3. Unpaired viewer: refused, and the muse is not prompted.
-    const anonErr = await sendAndWait(anonWs, { type: "chat_with", to: "TargetMuse" }, ["error", "chat_started"]);
+    const anonErr = await sendAndWait(anonWs, { type: "chat_with", to: TARGET }, ["error", "chat_started"]);
     check("unpaired viewer is refused NOT_PAIRED", anonErr.type === "error" && anonErr.code === "NOT_PAIRED", JSON.stringify(anonErr).slice(0, 120));
     await sleep(400);
     check("unpaired attempt prompts nobody", musePrompts.length === 1, `prompts=${musePrompts.length}`);
@@ -218,7 +275,7 @@ async function main() {
     //    not the target directing someone, not the muse itself.
     const agentErr = await sendAndWait(targetWs, { type: "chat_with", to: "ChatMuse" }, ["error", "chat_started"]);
     check("an agent socket is refused NOT_PAIRED", agentErr.type === "error" && agentErr.code === "NOT_PAIRED", JSON.stringify(agentErr).slice(0, 120));
-    const selfErr = await sendAndWait(museWs, { type: "chat_with", to: "TargetMuse" }, ["error", "chat_started"]);
+    const selfErr = await sendAndWait(museWs, { type: "chat_with", to: TARGET }, ["error", "chat_started"]);
     check("the muse's own agent socket is refused NOT_PAIRED", selfErr.type === "error" && selfErr.code === "NOT_PAIRED", JSON.stringify(selfErr).slice(0, 120));
 
     // 5. Bad targets are refused regardless of pairing: the muse
@@ -237,24 +294,36 @@ async function main() {
     const waitCd = COOLDOWN_MS - (Date.now() - t0) + 600;
     if (waitCd > 0) await sleep(waitCd);
     const ack2 = await sendAndWait(viewerWs,
-      { type: "chat_with", to: "OtherMuse", from: "OtherMuse", muse: "OtherMuse", as: "OtherMuse", agent_id: "forged" },
+      { type: "chat_with", to: OTHER, from: OTHER, muse: OTHER, as: OTHER, agent_id: "forged" },
       ["chat_started", "error"]);
     const tPrompt2 = Date.now();
-    check("forged chat_with still acks for the paired muse", ack2.type === "chat_started" && ack2.with === "OtherMuse", JSON.stringify(ack2).slice(0, 120));
+    check("forged chat_with still acks for the paired muse", ack2.type === "chat_started" && ack2.with === OTHER, JSON.stringify(ack2).slice(0, 120));
     await sleep(300);
     check("prompt went to the paired muse, about the target",
-      musePrompts.length === 2 && musePrompts[1].with === "OtherMuse",
+      musePrompts.length === 2 && musePrompts[1].with === OTHER,
       `prompts=${JSON.stringify(musePrompts.map((p) => p.with))}`);
     check("the impersonated muse received nothing", otherPrompts.length === 0, `prompts=${otherPrompts.length}`);
+    check("forged attempt did not yank the bystander out of its cluster either",
+      track.agents[OTHER].convo === clusterId && track.agents[TARGET].convo === clusterId,
+      `other=${JSON.stringify(track.agents[OTHER])} target=${JSON.stringify(track.agents[TARGET])} cluster=${clusterId}`);
 
     // 7. Prior conversation: once the two have actually spoken, the
     //    next prompt says so (and carries when they last talked).
-    museWs.send(JSON.stringify({ type: "talk", from: "ChatMuse", to: "TargetMuse", text: "good to see you again" }));
-    await sleep(600);
+    //    The talk itself is organic speech, so NOW the pair clusters -
+    //    proof the normal conversation machinery is intact.
+    museWs.send(JSON.stringify({ type: "talk", from: "ChatMuse", to: TARGET, text: "good to see you again" }));
+    let talkClustered = false;
+    for (let i = 0; i < 20 && !talkClustered; i++) {
+      await sleep(250);
+      const me = track.agents.ChatMuse, tg = track.agents[TARGET];
+      talkClustered = !!me && !!tg && !!me.convo && me.convo === tg.convo;
+    }
+    check("organic talk still clusters the pair", talkClustered,
+      `muse=${JSON.stringify(track.agents.ChatMuse)} target=${JSON.stringify(track.agents[TARGET])}`);
     // The cooldown runs from the last DELIVERED prompt (step 6's).
     const sincePrompt2 = Date.now() - tPrompt2;
     if (sincePrompt2 < COOLDOWN_MS) await sleep(COOLDOWN_MS - sincePrompt2 + 600);
-    const ack3 = await sendAndWait(viewerWs, { type: "chat_with", to: "TargetMuse" }, ["chat_started", "error"]);
+    const ack3 = await sendAndWait(viewerWs, { type: "chat_with", to: TARGET }, ["chat_started", "error"]);
     check("third chat_with acks", ack3.type === "chat_started", JSON.stringify(ack3).slice(0, 120));
     await sleep(300);
     const p3 = musePrompts[2];
