@@ -176,6 +176,7 @@ export function plazaTimeOfDay(hour) {
 
 export function createPlazaView(container, opts = {}) {
   const onAgentClick = opts.onAgentClick || (() => {});
+  const onBackgroundTap = opts.onBackgroundTap || (() => {});
   // opts.theme is accepted for compatibility but deliberately unused:
   // the scene's colors come from the time of day alone.
 
@@ -205,6 +206,7 @@ export function createPlazaView(container, opts = {}) {
   const camOffset = new THREE.Vector3(3.4, 20, 14).normalize();
   let camDist = 36; // recomputed by fitDistance() for the room + aspect
   const camTarget = new THREE.Vector3(0, 0, -0.2);
+  let focusGoal = null; // eased camera goal (tap-to-focus), as in the other room views
   let camZoom = 1;
   function updateCamera() {
     camera.position.copy(camTarget).addScaledVector(camOffset, camDist / camZoom);
@@ -1396,7 +1398,7 @@ export function createPlazaView(container, opts = {}) {
   const ZMAX = 3;
   function clampCam() {
     camZoom = Math.min(ZMAX, Math.max(1, camZoom));
-    if (camZoom <= 1.001) {
+    if (camZoom <= 1.001 && !focusGoal) {
       camTarget.set(0, 0, -0.2);
       updateCamera();
       return;
@@ -1408,12 +1410,41 @@ export function createPlazaView(container, opts = {}) {
   }
   function fit() {
     camDist = fitDistance();
+    focusGoal = null;
     camZoom = 1;
     camTarget.set(0, 0, -0.2);
     updateCamera();
   }
+  function focusOn(serverX, serverY, zoom = 1.9) {
+    const w = serverToWorld(serverX, serverY);
+    focusGoal = { x: w.x, z: w.z, zoom };
+  }
+  // Character tap-actions support (app.js): project an agent to
+  // stage pixel coords (a point above its head - the action-pill
+  // anchor), and camera save/restore, so selecting a character can
+  // glide the camera in and back out to exactly where it was.
+  function projectAgent(name) {
+    for (const av of avatars.values()) {
+      if (av.name !== name) continue;
+      projV.set(av.group.position.x, 2.5, av.group.position.z).project(camera);
+      if (projV.z > 1) return null;
+      return {
+        x: (projV.x * 0.5 + 0.5) * container.clientWidth,
+        y: (-projV.y * 0.5 + 0.5) * container.clientHeight,
+      };
+    }
+    return null;
+  }
+  function getCamera() {
+    return { x: camTarget.x, z: camTarget.z, zoom: camZoom };
+  }
+  function setCamera(s) {
+    if (!s) return;
+    focusGoal = { x: s.x, z: s.z, zoom: s.zoom };
+  }
   renderer.domElement.addEventListener("wheel", (e) => {
     e.preventDefault();
+    focusGoal = null;
     camZoom = Math.min(ZMAX, Math.max(1, camZoom * Math.exp(-e.deltaY * 0.0015)));
     clampCam();
   }, { passive: false });
@@ -1428,6 +1459,7 @@ export function createPlazaView(container, opts = {}) {
       return;
     }
     if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) > 8) drag.moved = true;
+    if (drag.moved) focusGoal = null;
     // Screen drag -> ground-plane pan, scaled by the frustum size at
     // the target's depth.
     const r = renderer.domElement.getBoundingClientRect();
@@ -1442,6 +1474,7 @@ export function createPlazaView(container, opts = {}) {
     if (drag && !drag.moved && e && e.type === "pointerup") {
       const hit = pickAt(e.clientX, e.clientY);
       if (hit) onAgentClick(hit.name);
+      else onBackgroundTap();
     }
     drag = null;
   }
@@ -1525,6 +1558,17 @@ export function createPlazaView(container, opts = {}) {
     if (!visible) return;
     const dt = Math.min(0.05, clock.getDelta());
     const t = clock.elapsedTime;
+    // Ease toward a tap-to-focus goal.
+    if (focusGoal) {
+      const k = 1 - Math.exp(-dt * 4);
+      camTarget.x += (focusGoal.x - camTarget.x) * k;
+      camTarget.z += (focusGoal.z - camTarget.z) * k;
+      camZoom += (focusGoal.zoom - camZoom) * k;
+      if (Math.hypot(focusGoal.x - camTarget.x, focusGoal.z - camTarget.z) < 0.02 && Math.abs(focusGoal.zoom - camZoom) < 0.02) {
+        focusGoal = null;
+      }
+      clampCam();
+    }
     updateAvatars(dt);
     updateConvoRings();
     // Sky: recomputed at most once a second (cheap math), plus
@@ -1582,14 +1626,23 @@ export function createPlazaView(container, opts = {}) {
     resize,
     dispose,
     zoomIn: () => {
+      focusGoal = null;
       camZoom = Math.min(ZMAX, camZoom * 1.25);
       clampCam();
     },
     zoomOut: () => {
+      focusGoal = null;
       camZoom = Math.max(1, camZoom / 1.25);
       clampCam();
     },
     fit,
+    focusOn,
+    clearFocus: () => {
+      focusGoal = null;
+    },
+    projectAgent,
+    getCamera,
+    setCamera,
     get agentCount() {
       return avatars.size;
     },

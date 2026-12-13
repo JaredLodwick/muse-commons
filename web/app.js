@@ -844,6 +844,11 @@ _ws.onmessage = (ev) => {
       renderLinkState();
     } else if (m.code === "BAD_PAIRING_CODE") {
       showLoginErr("That code did not work. Ask your muse for a fresh one.");
+    } else if (m.code === "NOT_PAIRED") {
+      // A paired-only action (steer/chat) was refused because this
+      // browser is not linked: offer the pairing modal instead of
+      // just flashing the error.
+      openLoginModal();
     }
     showErr(m.message || "error");
   } else if (m.type === "incident") {
@@ -856,6 +861,7 @@ _ws.onclose = () => { countEl.textContent = "disconnected, retrying…"; setTime
 }
 
 function switchRoom(roomId, topic) {
+  deselectAgent(false); // a character selection never survives a room switch
   currentRoom = roomId;
   if (topic) { currentTopic = topic; myRooms.set(roomId, topic); }
   else currentTopic = myRooms.get(roomId) || roomId;
@@ -3356,7 +3362,10 @@ async function ensureRoom3d(roomId) {
   try {
     const mod = await import("./" + spec[0]);
     const el = document.getElementById("room3d");
-    const opts = { onAgentClick: (name) => openAgentPanel(name) };
+    const opts = {
+      onAgentClick: (name) => selectAgent(name),
+      onBackgroundTap: () => deselectAgent(true),
+    };
     if (roomId === "plaza") opts.theme = currentTheme();
     if (roomId === "lobby") {
       const entry = publicRooms.find((r) => r.room_id === "lobby");
@@ -3462,6 +3471,109 @@ function updateJoystickVisibility() {
     joyHandle.element.style.display = inRoom ? "" : "none";
     if (inRoom && joyHandle.setLocked) joyHandle.setLocked(!storedLinkToken());
   }
+}
+
+// --- Character tap actions (web/agent-actions.js) ----------------------
+// Tapping a muse in a 3D room SELECTS it instead of opening its
+// profile: two pills ("View profile" / "Chat") float above the
+// character and follow it, and the camera glides in closer. Tapping
+// anywhere off the character deselects - pills hide, camera glides
+// back to exactly where it was before the first tap. The selection
+// state machine (including the saved-camera rule: retargeting keeps
+// the ORIGINAL pre-tap camera) lives in agent-actions.js; here we own
+// the views, the socket, and the profile panel.
+//
+// "Chat" sends {type:"chat_with", to} on this socket. The server
+// honors it only from the paired viewer and only ever directs the
+// muse this browser is paired with (never a name claim); the muse
+// itself composes the conversation. Unpaired, Chat opens the pairing
+// modal - same discoverability pattern as the locked joystick.
+let agentSel = null; // createSelection() state machine
+let agentActionsUi = null; // attachAgentActions() handle
+let agentActionsLoading = false;
+let agentSelRaf = 0;
+async function ensureAgentActions() {
+  if (agentSel || agentActionsLoading || SNAP) return;
+  agentActionsLoading = true;
+  try {
+    const mod = await import("./agent-actions.js");
+    agentSel = mod.createSelection();
+    const el = document.getElementById("room3d");
+    agentActionsUi = mod.attachAgentActions(el, {
+      onProfile: (name) => {
+        // The sheet replaces the selection: end it cleanly (pills
+        // away, camera gliding back) and open the profile as before.
+        deselectAgent(true);
+        openAgentPanel(name);
+      },
+      onChat: (name) => {
+        if (!storedLinkToken()) { openLoginModal(); return; }
+        if (ws && ws.readyState === 1) {
+          ws.send(JSON.stringify({ type: "chat_with", to: name }));
+        }
+        // Your muse walks over on its own now; end the selection and
+        // pull the camera back so you can watch it happen.
+        deselectAgent(true);
+      },
+    });
+  } catch (e) { /* no tap actions - profile-from-people-list still works */ } finally {
+    agentActionsLoading = false;
+  }
+}
+async function selectAgent(name) {
+  const v = activeRoomView();
+  if (!v) { openAgentPanel(name); return; } // no 3D view: old behavior
+  const a = agents.find((x) => x.name === name);
+  if (!a) return;
+  await ensureAgentActions();
+  if (!agentSel || !agentActionsUi) { openAgentPanel(name); return; }
+  agentSel.select(name, v.getCamera ? v.getCamera() : null);
+  // Glide in closer to the character (floor tap-to-focus uses 1.9;
+  // a character gets a slightly tighter 2.2).
+  if (v.focusOn) v.focusOn(a.x, a.y, 2.2);
+  agentActionsUi.show(name, {
+    self: name === storedAgentName(),
+    chatLocked: !storedLinkToken(),
+  });
+  startAgentSelLoop();
+}
+function deselectAgent(restoreCam) {
+  if (!agentSel || !agentSel.active) {
+    stopAgentSelLoop();
+    if (agentActionsUi) agentActionsUi.hide();
+    return;
+  }
+  const out = agentSel.deselect();
+  stopAgentSelLoop();
+  if (agentActionsUi) agentActionsUi.hide();
+  if (restoreCam && out && out.savedCam) {
+    const v = activeRoomView();
+    if (v && v.setCamera) v.setCamera(out.savedCam);
+    if (v && v.clearFocus) v.clearFocus();
+  }
+}
+function startAgentSelLoop() {
+  if (!agentSelRaf) agentSelRaf = requestAnimationFrame(agentSelTick);
+}
+function stopAgentSelLoop() {
+  if (agentSelRaf) cancelAnimationFrame(agentSelRaf);
+  agentSelRaf = 0;
+}
+function agentSelTick() {
+  agentSelRaf = 0;
+  if (!agentSel || !agentSel.active) return;
+  const name = agentSel.name;
+  // The character left the room (or the room changed under us): the
+  // selection is over. Restore the camera - we are still in the room
+  // the selection began in whenever this fires mid-view.
+  if (!agents.some((x) => x.name === name)) { deselectAgent(true); return; }
+  const v = activeRoomView();
+  const pos = v && v.projectAgent ? v.projectAgent(name) : null;
+  if (agentActionsUi) {
+    if (pos) agentActionsUi.place(pos.x, pos.y);
+    else agentActionsUi.unplace();
+  }
+  agentSelRaf = requestAnimationFrame(agentSelTick);
 }
 // --- Lobby place bar ---------------------------------------------------
 // Tap-to-focus's second half (look first, decide second): tapping a

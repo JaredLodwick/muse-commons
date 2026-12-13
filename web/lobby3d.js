@@ -95,6 +95,7 @@ const COMMONS_FMT = new Intl.DateTimeFormat("en-US", {
 export function createLobbyView(container, opts = {}) {
   const layout = opts.layout || FALLBACK_LAYOUT;
   const onAgentClick = opts.onAgentClick || (() => {});
+  const onBackgroundTap = opts.onBackgroundTap || (() => {});
   const onPortal = opts.onPortal || (() => {});
   const onDesk = opts.onDesk || (() => {});
   const onFloor = opts.onFloor || (() => {});
@@ -848,6 +849,29 @@ export function createLobbyView(container, opts = {}) {
     focusRing.visible = false;
     updateCamera();
   }
+  // Character tap-actions support (app.js): project an agent to
+  // stage pixel coords (a point above its head - the action-pill
+  // anchor), and camera save/restore, so selecting a character can
+  // glide the camera in and back out to exactly where it was.
+  function projectAgent(name) {
+    for (const av of avatars.values()) {
+      if (av.name !== name) continue;
+      projV.set(av.group.position.x, 2.5, av.group.position.z).project(camera);
+      if (projV.z > 1) return null;
+      return {
+        x: (projV.x * 0.5 + 0.5) * container.clientWidth,
+        y: (-projV.y * 0.5 + 0.5) * container.clientHeight,
+      };
+    }
+    return null;
+  }
+  function getCamera() {
+    return { x: camTarget.x, z: camTarget.z, zoom: camZoom };
+  }
+  function setCamera(s) {
+    if (!s) return;
+    focusGoal = { x: s.x, z: s.z, zoom: s.zoom };
+  }
   function focusOn(serverX, serverY, zoom = 1.9) {
     const w = serverToWorld(serverX, serverY);
     focusGoal = { x: w.x, z: w.z, zoom };
@@ -899,6 +923,7 @@ export function createLobbyView(container, opts = {}) {
           onFloor({ x: hit.x, y: hit.y });
         }
       }
+      if (!hit || hit.kind !== "agent") onBackgroundTap();
     }
     drag = null;
   }
@@ -1003,6 +1028,9 @@ export function createLobbyView(container, opts = {}) {
     },
     fit,
     focusOn,
+    projectAgent,
+    getCamera,
+    setCamera,
     clearFocus: () => {
       focusRing.visible = false;
     },

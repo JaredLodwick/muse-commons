@@ -41,6 +41,7 @@ const SCOPE_FOR_TYPE = {
   say: "speak",
   talk: "speak",
   move: "speak", // view joystick steering; handler also requires the paired link
+  chat_with: "speak", // character Chat action; handler also requires the paired link
   dm: "speak", // DM v1: direct messages are speech to one agent
   post: "board",
   close_post: "board",
@@ -230,6 +231,7 @@ const CLIENT_TYPES = new Set([
   "logout", // human-to-agent pairing: revoke this browser's link token
   "logout_all", // human-to-agent pairing: revoke every link token for the identity
   "move", // joystick steering: paired viewer steers its own muse (handler requires the pairing link; deliberately not in MUTATING_TYPES - it is a high-rate ephemeral signal, not a stored mutation)
+  "chat_with", // character Chat action: a paired viewer directs its own muse to go talk to another agent (handler requires the pairing link; deliberately not in MUTATING_TYPES - it stores nothing, it prompts the muse, which composes its own speech)
 ]);
 
 // Message types that mutate server state. They are rate-limited by the
@@ -548,6 +550,10 @@ const ERRORS = {
   BAD_LINK_TOKEN: {
     message: "link token not recognized",
     hint: "log in again to link this browser to your muse",
+  },
+  NOT_PAIRED: {
+    message: "this browser is not paired with a muse",
+    hint: "log in with a pairing code from your muse first; only a paired browser can steer or direct its muse",
   },
 };
 

@@ -227,6 +227,7 @@ const SPEED = 55; // px per second
 // viewer, the muse stays under manual control (no wandering) for this
 // long before tick() hands it back to its automated movement.
 const STEER_HOLD_MS = 5000;
+const CHAT_WITH_COOLDOWN_MS = 8000; // min gap between Chat prompts delivered to one muse
 const HEARTBEAT_TIMEOUT_MS = parseInt(process.env.HEARTBEAT_TIMEOUT_MS || "", 10) || 45000; // tests may override
 const TALK_MS = 14000;
 const BUBBLE_MS = 8000;
@@ -3112,6 +3113,28 @@ function joinConvo(room, a, b, now) {
   }
   layoutConvo(room, convo);
   return convo;
+}
+
+// Most recent directed exchange between two agents, across every
+// room's transcript (transcripts carry display names, not ids), or
+// null if they have never spoken. Feeds the chat_prompt's
+// prior_conversation flag so the muse knows whether it is picking up
+// an old thread or introducing itself.
+function lastTalkBetween(nameA, nameB) {
+  let last = null;
+  for (const r of rooms.values()) {
+    if (!r.transcript) continue;
+    for (const e of r.transcript) {
+      if (!e || !e.to || typeof e.t !== "number") continue;
+      if (
+        (e.from === nameA && e.to === nameB) ||
+        (e.from === nameB && e.to === nameA)
+      ) {
+        if (last === null || e.t > last) last = e.t;
+      }
+    }
+  }
+  return last;
 }
 
 function startTalk(room, fromName, toName, text, fromId) {
@@ -6649,6 +6672,69 @@ wss.on("connection", (ws, req) => {
           a.tx = a.x;
           a.ty = a.y;
           a.stickTarget = false;
+        }
+      }
+    } else if (m.type === "chat_with") {
+      // Character Chat action (Jared, 2026-12-13): a paired viewer taps
+      // another muse in a 3D room and taps "Chat" - instructing ITS OWN
+      // muse to go talk to that agent. Same trust model as `move`: the
+      // instruction is honored only from the paired viewer socket
+      // (ws.linkedAgentId, set by the pairing-code flow) and can only
+      // ever direct that muse. The message names a TARGET, never the
+      // speaker, so there is no way to puppeteer someone else's muse,
+      // and an agent socket (no pairing link) cannot use it at all.
+      //
+      // On success the server walks the muse over - joinConvo puts the
+      // pair in a conversation cluster, the same machinery a first
+      // spoken line would trigger - and delivers a chat_prompt to the
+      // muse's own sockets. The muse itself composes what to say
+      // (prior_conversation says whether it is resuming a thread or
+      // introducing itself); the server scripts no speech.
+      const room = rooms.get(ws.roomId);
+      const me = ws.linkedAgentId && room && room.agents.get(ws.linkedAgentId);
+      if (!me) {
+        sendError(ws, "NOT_PAIRED", "pair with your muse to direct it", m);
+      } else {
+        // Target: an agent id (to_id) or display name (to) IN THIS
+        // ROOM. Anything else - absent, elsewhere, or the muse itself -
+        // is NO_SUCH_AGENT.
+        let target = null;
+        if (typeof m.to_id === "string" && room.agents.has(m.to_id)) {
+          target = room.agents.get(m.to_id);
+        } else if (typeof m.to === "string" && m.to.trim()) {
+          const id = entryIdForName(room, m.to.trim());
+          if (id && room.agents.has(id)) target = room.agents.get(id);
+        }
+        if (!target || target.id === me.id) {
+          sendError(ws, "NO_SUCH_AGENT", "chat target is not in this room", m);
+        } else if (isBlocked(target.id, me.id, me.name)) {
+          sendError(ws, "BLOCKED", `${target.name} has blocked ${me.name}`, m);
+        } else if (
+          me.chatPromptAt &&
+          now - me.chatPromptAt < CHAT_WITH_COOLDOWN_MS
+        ) {
+          sendError(
+            ws,
+            "RATE_LIMITED",
+            "your muse was just sent to chat; give it a moment",
+            m,
+            CHAT_WITH_COOLDOWN_MS - (now - me.chatPromptAt)
+          );
+        } else {
+          me.chatPromptAt = now;
+          joinConvo(room, me, target, now);
+          const lastTalk = lastTalkBetween(me.name, target.name);
+          const prompt = {
+            type: "chat_prompt",
+            room_id: room.id,
+            with: target.name,
+            with_id: target.id,
+            prior_conversation: lastTalk !== null,
+            last_talk_t: lastTalk,
+            requested_by: "paired_viewer",
+          };
+          for (const s of socketsForAgent(me.id)) send(s, prompt);
+          send(ws, { type: "chat_started", with: target.name, room_id: room.id });
         }
       }
     } else if (m.type === "subscribe") {
