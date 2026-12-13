@@ -230,6 +230,73 @@ async function main() {
     }
     check("after release the muse leaves the pin and wanders", !!pinPoint && drift >= 15, `drift=${drift.toFixed(1)}px from pin within ~20s of release`);
 
+    // 5. Release semantics (Jared's spec, Dec 13): a zero vector must
+    // halt the muse where it stands - the pre-fix server only cleared
+    // the steer, so the muse completed the last steer leg (measured:
+    // 114px over 2.0s straight past the release point). After the
+    // halt, manual control holds for 5s (no wandering); at ~5s the
+    // automated movement resumes; a fresh press inside the window
+    // renews manual control instead of handing over.
+    const distFrom = (origin) =>
+      origin && track.pos ? Math.hypot(track.pos.x - origin.x, track.pos.y - origin.y) : 0;
+
+    // 5a. Steer, release, and measure the halt over the hold window.
+    await steerFor([{ ws: viewerWs, vx: 1, vy: 0 }], 2);
+    await sleep(150); // let a state frame land so halt0 is the release point
+    const halt0 = track.pos && { ...track.pos };
+    try { viewerWs.send(JSON.stringify({ type: "move", vx: 0, vy: 0 })); } catch {}
+    const tRelease = Date.now();
+    let maxRadius = 0;
+    while (Date.now() - tRelease < 4200) {
+      await sleep(250);
+      maxRadius = Math.max(maxRadius, distFrom(halt0));
+    }
+    check("release halts the muse promptly (no completing the steer leg)",
+      !!halt0 && maxRadius <= 25,
+      `max radius after release ${maxRadius.toFixed(1)}px over 4.2s (pre-fix ~114px)`);
+    check("muse still holding ~4s after release (no early wander)",
+      !!halt0 && maxRadius <= 25,
+      `radius at end of hold window ${maxRadius.toFixed(1)}px`);
+
+    // 5b. Handover: by ~11s after release (window ends at 5s) the
+    // automated movement must have carried the muse off the halt point.
+    let resumed = false;
+    while (Date.now() - tRelease < 11000) {
+      await sleep(250);
+      if (distFrom(halt0) >= 30) { resumed = true; break; }
+    }
+    check("automated movement resumes ~5s after release", resumed,
+      `dist from halt ${distFrom(halt0).toFixed(1)}px at ${((Date.now() - tRelease) / 1000).toFixed(1)}s after release`);
+
+    // 5c. Fresh press inside the window renews manual control: halt,
+    // release (window A), press again at +2.5s and release (window B).
+    // Window A would lapse at +5s; if the press did not renew, the
+    // muse would wander during +5..7s. It must still be held ~4s
+    // after the second release, then resume by ~9.5s after it.
+    await steerFor([{ ws: viewerWs, vx: -1, vy: 0 }], 1.5);
+    try { viewerWs.send(JSON.stringify({ type: "move", vx: 0, vy: 0 })); } catch {}
+    await sleep(2500);
+    await steerFor([{ ws: viewerWs, vx: 1, vy: 0 }], 0.8);
+    try { viewerWs.send(JSON.stringify({ type: "move", vx: 0, vy: 0 })); } catch {}
+    await sleep(200);
+    const halt2 = track.pos && { ...track.pos };
+    const tRelease2 = Date.now();
+    let maxRadius2 = 0;
+    while (Date.now() - tRelease2 < 4000) {
+      await sleep(250);
+      maxRadius2 = Math.max(maxRadius2, distFrom(halt2));
+    }
+    check("fresh press inside the window keeps manual control (no handover at the first window's expiry)",
+      !!halt2 && maxRadius2 <= 25,
+      `max radius ${maxRadius2.toFixed(1)}px in the 4s after the second release`);
+    let resumed2 = false;
+    while (Date.now() - tRelease2 < 9500) {
+      await sleep(250);
+      if (distFrom(halt2) >= 30) { resumed2 = true; break; }
+    }
+    check("automated movement resumes ~5s after the second release", resumed2,
+      `dist from halt ${distFrom(halt2).toFixed(1)}px at ${((Date.now() - tRelease2) / 1000).toFixed(1)}s after the second release`);
+
     clearInterval(beat);
     for (const w of [agentWs, anonWs, viewerWs]) try { w.close(); } catch {}
     console.log(failures ? `\n${failures} FAILURES` : "\nALL PASS");

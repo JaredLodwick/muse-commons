@@ -223,6 +223,10 @@ if (skillStatus.ok) {
 const ROOM = { w: 1000, h: 620 };
 const TICK_MS = 100;
 const SPEED = 55; // px per second
+// Joystick manual control: after the last move input from the paired
+// viewer, the muse stays under manual control (no wandering) for this
+// long before tick() hands it back to its automated movement.
+const STEER_HOLD_MS = 5000;
 const HEARTBEAT_TIMEOUT_MS = parseInt(process.env.HEARTBEAT_TIMEOUT_MS || "", 10) || 45000; // tests may override
 const TALK_MS = 14000;
 const BUBBLE_MS = 8000;
@@ -4453,8 +4457,10 @@ function tick() {
       if (a.talking && now > a.talkingUntil) {
         a.talking = null;
         // An agent in a conversation cluster keeps its place when the
-        // talking pulse ends; only a free agent walks off.
-        if (!a.convoId) {
+        // talking pulse ends; only a free agent walks off. Under
+        // manual control (joystick window running) it stays put - the
+        // handover above assigns the next target when the window ends.
+        if (!a.convoId && !(a.steerUntil && now < a.steerUntil)) {
           const t = newTarget();
           a.tx = t.x;
           a.ty = t.y;
@@ -4467,7 +4473,7 @@ function tick() {
           : 0;
         if (!convo || present < 2 || now > a.convoUntil) {
           leaveConvo(room, a);
-          if (!a.talking) {
+          if (!a.talking && !(a.steerUntil && now < a.steerUntil)) {
             const t = newTarget();
             a.tx = t.x;
             a.ty = t.y;
@@ -4475,14 +4481,38 @@ function tick() {
         }
       }
       if (now > a.bubbleUntil) a.bubble = null;
+      // Manual steering handover: STEER_HOLD_MS after the last move
+      // input, manual control lapses - clear the steer state and, if
+      // the muse is free, hand it straight back to its automated
+      // movement with a fresh wander target.
+      if (a.steerUntil && now >= a.steerUntil) {
+        a.steerUntil = 0;
+        a.steer = null;
+        a.stickTarget = false;
+        if (!a.talking && !a.convoId) {
+          const t = newTarget();
+          a.tx = t.x;
+          a.ty = t.y;
+        }
+      }
       // Manual steering (paired viewer's joystick): a fresh steer
       // vector retargets the walk at a point ahead of the agent; the
       // movement step below does the walking, so speed limits and the
       // plaza pathfinding apply unchanged. Steering pauses while the
-      // agent is in a conversation or talking.
-      if (a.steer && now - a.steer.t < 1500 && (a.steer.x || a.steer.y) && !a.convoId && !a.talking) {
-        a.tx = Math.min(ROOM.w - 60, Math.max(60, a.x + a.steer.x * 120));
-        a.ty = Math.min(ROOM.h - 60, Math.max(80, a.y + a.steer.y * 120));
+      // agent is in a conversation or talking. If the steer goes stale
+      // with a stick target still outstanding (the client vanished
+      // mid-drag, or the release message was lost), halt in place
+      // rather than letting the muse chase that last target onward.
+      if (a.steer && (a.steer.x || a.steer.y) && !a.convoId && !a.talking) {
+        if (now - a.steer.t < 1500) {
+          a.tx = Math.min(ROOM.w - 60, Math.max(60, a.x + a.steer.x * 120));
+          a.ty = Math.min(ROOM.h - 60, Math.max(80, a.y + a.steer.y * 120));
+          a.stickTarget = true;
+        } else if (a.stickTarget) {
+          a.tx = a.x;
+          a.ty = a.y;
+          a.stickTarget = false;
+        }
       }
       // Movement. In the plaza, agents follow a path around the
       // furniture (findPlazaPath); everywhere else they walk straight
@@ -4492,11 +4522,24 @@ function tick() {
       if (room.id === "plaza") {
         const key = a.tx + "," + a.ty;
         if (a.pathFor !== key) {
-          const res = findPlazaPath(a.x, a.y, a.tx, a.ty);
-          a.pathPts = res.points;
-          a.pathDest = res.dest;
-          a.pathI = 0;
-          a.pathFor = key;
+          if (a.tx === a.x && a.ty === a.y) {
+            // Halted in place (joystick release or stale steer): the
+            // target IS the agent's own position. Do not pathfind it -
+            // plazaSnapFree would move the destination to the nearest
+            // free cell center and the muse would drift up to ~30px
+            // after "stopping". An empty path with dest = here makes
+            // the arrival check below read distance 0.
+            a.pathPts = [];
+            a.pathDest = { x: a.tx, y: a.ty };
+            a.pathI = 0;
+            a.pathFor = key;
+          } else {
+            const res = findPlazaPath(a.x, a.y, a.tx, a.ty);
+            a.pathPts = res.points;
+            a.pathDest = res.dest;
+            a.pathI = 0;
+            a.pathFor = key;
+          }
         }
         finX = a.pathDest.x;
         finY = a.pathDest.y;
@@ -4518,7 +4561,7 @@ function tick() {
         const step = Math.min(md, SPEED * dt);
         a.x += (mdx / md) * step;
         a.y += (mdy / md) * step;
-      } else if (!a.talking && !a.convoId && Math.random() < 0.01) {
+      } else if (!a.talking && !a.convoId && !(a.steerUntil && now < a.steerUntil) && Math.random() < 0.01) {
         const t = newTarget();
         a.tx = t.x;
         a.ty = t.y;
@@ -6299,10 +6342,29 @@ wss.on("connection", (ws, req) => {
     }
     const mtype = m.type;
     if (mtype === "hello") {
-      const rl = ws.rateLimit.hello.check(now);
-      if (!rl.ok) {
-        sendError(ws, "RATE_LIMITED", "too many hellos", m, rl.retryAfterMs);
-        return;
+      // The hello bucket guards ADMISSION, not movement. Charge it
+      // only for admission-grade hellos: a socket that has not
+      // completed a hello yet (fresh connection handshake, including
+      // retries of failed admissions), or any hello carrying a
+      // manifest_url / federation passport - those trigger the
+      // expensive verification work (manifest fetch, proof-of-control
+      // challenge) the limit exists to protect. An admitted socket's
+      // re-hellos are in-session room movement or re-subscription
+      // (the designed way viewers switch rooms), already metered by
+      // the tiered room_switch quota for agents and by the per-socket
+      // `all` bucket for everyone. Charging them here made ordinary
+      // browsing trip "too many hellos" after five room switches in
+      // a minute (the web client re-hellos on every switch).
+      const admissionGrade =
+        !ws.hasHelloed ||
+        (typeof m.manifest_url === "string" && m.manifest_url.trim() !== "") ||
+        (typeof m.passport === "string" && m.passport.trim() !== "");
+      if (admissionGrade) {
+        const rl = ws.rateLimit.hello.check(now);
+        if (!rl.ok) {
+          sendError(ws, "RATE_LIMITED", "too many hellos", m, rl.retryAfterMs);
+          return;
+        }
       }
     } else if (protocol.MUTATING_TYPES.has(mtype)) {
       const rl = ws.rateLimit.write.check(now);
@@ -6382,7 +6444,16 @@ wss.on("connection", (ws, req) => {
       // PR #3: room-switch quota — a re-hello that moves this socket to a
       // different room draws from the tiered room_switch bucket. The first
       // hello (admission) and same-room re-hellos are never charged.
-      if (ws.hasHelloed && roomId !== ws.roomId) {
+      // Viewer re-hellos are never charged either: a viewer holds no
+      // presence in a room (no avatar, no join/leave log), so a viewer
+      // switch is a subscription change, not the presence churn this
+      // quota meters - and at the "new" tier's 4/min it broke ordinary
+      // browsing the same way the hello bucket did. The predicate
+      // mirrors the viewer branch below exactly; a socket handled as an
+      // agent pays the quota, and dropping to a viewer hello means
+      // giving up the socket's agent presence, so there is no dodge.
+      const isViewerHello = m.kind === "viewer" || !m.name;
+      if (!isViewerHello && ws.hasHelloed && roomId !== ws.roomId) {
         if (!checkTierQuota(ws, "room_switch", m)) return;
       }
       if (m.kind === "viewer" || !m.name) {
@@ -6549,6 +6620,16 @@ wss.on("connection", (ws, req) => {
       // set by the pairing-code flow) - never a name claim. The vector
       // is stored on the agent entry and consumed by tick(); it goes
       // stale after 1.5s so a dropped socket cannot steer forever.
+      // Every input also renews the manual-control window
+      // (a.steerUntil, STEER_HOLD_MS past the last input): while it
+      // runs the muse does not wander, and when it lapses tick() hands
+      // control back to the automated movement. A zero vector is a
+      // release, and a release must HALT the muse where it stands: the
+      // old code only cleared the steer, so the muse kept walking to
+      // the last steer target - a point re-aimed 120px ahead of it
+      // every tick while dragging - and visibly walked on for ~2s
+      // after the viewer let go. So a release during a manual session
+      // also cancels the outstanding walk target (tx/ty = here).
       const room = rooms.get(ws.roomId);
       const a = ws.linkedAgentId && room && room.agents.get(ws.linkedAgentId);
       if (a) {
@@ -6556,7 +6637,19 @@ wss.on("connection", (ws, req) => {
         let vy = Number(m.vy) || 0;
         const mag = Math.hypot(vx, vy);
         if (mag > 1) { vx /= mag; vy /= mag; }
+        const wasManual =
+          !!(a.steerUntil && now < a.steerUntil) ||
+          !!(a.steer && (a.steer.x || a.steer.y));
         a.steer = { x: vx, y: vy, t: now };
+        if (vx || vy) {
+          a.steerUntil = now + STEER_HOLD_MS;
+        } else if (wasManual) {
+          // Release: start the handover countdown and stop right here.
+          a.steerUntil = now + STEER_HOLD_MS;
+          a.tx = a.x;
+          a.ty = a.y;
+          a.stickTarget = false;
+        }
       }
     } else if (m.type === "subscribe") {
       // PR #7: choose which push-event kinds to receive. Read-only: no

@@ -101,7 +101,8 @@ export function createStick({ radius = 48, centerX = 0, centerY = 0 } = {}) {
 // DOM layer (browser only - nothing here runs at module scope)
 // ---------------------------------------------------------------------
 
-// attachJoystick(hostEl, { onVector, size }) -> { element, stick, destroy }
+// attachJoystick(hostEl, { onVector, size, onLockedTap }) ->
+//   { element, stick, setLocked, destroy }
 //
 // Renders a circle control pinned to the bottom-left of hostEl (the
 // host should be the positioned room stage). Pointer Events with
@@ -113,11 +114,19 @@ export function createStick({ radius = 48, centerX = 0, centerY = 0 } = {}) {
 // onVector(x, y) fires with the normalized vector (each axis -1..1,
 // magnitude <= 1, y-down screen space) whenever it changes while
 // engaged, and once with (0, 0) on release.
-export function attachJoystick(hostEl, { onVector, size = 112 } = {}) {
+//
+// Locked mode (setLocked(true)): the stick stays VISIBLE but greyed,
+// with a "Pair with your muse to steer" hint - discoverability for
+// unpaired visitors. A press on a locked stick never engages and
+// never emits a vector; it calls onLockedTap instead (the web app
+// opens the pairing modal). Steering itself is unchanged and still
+// requires the paired session end to end.
+export function attachJoystick(hostEl, { onVector, size = 112, onLockedTap } = {}) {
   if (!hostEl || typeof document === "undefined") {
     throw new Error("attachJoystick needs a host element in a browser");
   }
   const emit = typeof onVector === "function" ? onVector : () => {};
+  const lockedTap = typeof onLockedTap === "function" ? onLockedTap : () => {};
   const diameter = Math.max(56, size);
   const radius = diameter / 2;
   const knobSize = Math.round(diameter * 0.44);
@@ -160,7 +169,42 @@ export function attachJoystick(hostEl, { onVector, size = 112 } = {}) {
     "will-change:transform",
   ].join(";");
   root.appendChild(knob);
+
+  // Hint pill shown only in locked mode, floating above the circle.
+  const hint = document.createElement("div");
+  hint.className = "mc-joystick-hint";
+  hint.textContent = "Pair with your muse to steer";
+  hint.style.cssText = [
+    "position:absolute",
+    "left:50%",
+    "transform:translateX(-50%)",
+    `bottom:${diameter + 10}px`,
+    "padding:4px 10px",
+    "border-radius:999px",
+    "background:rgba(20,16,25,0.72)",
+    "color:#fff",
+    "font-size:11.5px",
+    "font-family:inherit",
+    "white-space:nowrap",
+    "pointer-events:none",
+    "display:none",
+  ].join(";");
+  root.appendChild(hint);
   hostEl.appendChild(root);
+
+  let locked = false;
+  function setLocked(v) {
+    locked = !!v;
+    // Locking mid-drag (say the link token was just rejected) stops
+    // steering at once: release the stick and emit the zero vector.
+    if (locked && activePointerId !== null) onUp(null);
+    root.style.opacity = locked ? "0.55" : "";
+    knob.style.background = locked
+      ? "rgba(255,255,255,0.45)"
+      : "rgba(255,255,255,0.78)";
+    hint.style.display = locked ? "" : "none";
+    root.setAttribute("aria-disabled", locked ? "true" : "false");
+  }
 
   let activePointerId = null;
   let lastX = 0;
@@ -212,6 +256,14 @@ export function attachJoystick(hostEl, { onVector, size = 112 } = {}) {
   }
 
   function onDown(e) {
+    if (locked) {
+      // Discoverability tap: never engage, never emit a vector. The
+      // app decides what a tap on the locked stick means (pairing).
+      lockedTap();
+      if (e.cancelable) e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
     if (activePointerId !== null) return; // one finger drives the stick
     const p = rel(e);
     if (!stick.press(p.x, p.y)) return; // started off the circle: no engage
@@ -235,6 +287,7 @@ export function attachJoystick(hostEl, { onVector, size = 112 } = {}) {
   return {
     element: root,
     stick,
+    setLocked,
     destroy() {
       onUp(null);
       root.removeEventListener("pointerdown", onDown);

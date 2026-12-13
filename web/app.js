@@ -422,6 +422,7 @@ document.getElementById("am-logout").onclick = () => {
   if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: "logout" }));
   setStoredLinkToken("");
   linkedAgent = null;
+  updateJoystickVisibility();
   renderLinkState();
   if (openView === "settings") closePanel();
 };
@@ -457,6 +458,7 @@ function openSettings() {
     if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: "logout_all" }));
     setStoredLinkToken("");
     linkedAgent = null;
+    updateJoystickVisibility();
     renderLinkState();
     closePanel();
   };
@@ -490,12 +492,12 @@ function renderPeopleIfChanged() {
   renderPeople();
 }
 function renderTabsIfChanged() {
-  let s = currentRoom + "\n";
-  for (const [id, topic] of myRooms) {
-    const pr = publicRooms.find((r) => r.room_id === id);
-    const desc = (pr && pr.description) || roomDescs.get(id) || "";
-    s += id + "\n" + topic + "\n" + desc + "\n";
-  }
+  // The signature covers only what the single header badge shows: the
+  // current room, its topic, and its description.
+  const pr = publicRooms.find((r) => r.room_id === currentRoom);
+  const desc = (pr && pr.description) || roomDescs.get(currentRoom) || "";
+  const topic = myRooms.get(currentRoom) || currentTopic || currentRoom;
+  const s = currentRoom + "\n" + topic + "\n" + desc;
   if (s === tabsSig) return;
   tabsSig = s;
   renderTabs();
@@ -830,6 +832,7 @@ _ws.onmessage = (ev) => {
     // button for the agent's avatar.
     setStoredLinkToken(m.token || "");
     linkedAgent = m.agent || null;
+    updateJoystickVisibility(); // unlock the room stick right away
     showLoginSuccess();
   } else if (m.type === "error") {
     if (m.code === "BAD_LINK_TOKEN") {
@@ -837,6 +840,7 @@ _ws.onmessage = (ev) => {
       // and fall back to the logged-out state.
       setStoredLinkToken("");
       linkedAgent = null;
+      updateJoystickVisibility(); // re-lock the room stick right away
       renderLinkState();
     } else if (m.code === "BAD_PAIRING_CODE") {
       showLoginErr("That code did not work. Ask your muse for a fresh one.");
@@ -871,26 +875,32 @@ function switchRoom(roomId, topic) {
 }
 
 function renderTabs() {
+  // The header badge shows exactly ONE room: the one being viewed.
+  // This used to render a pill for every entry in myRooms - the
+  // joined/visited set, which only ever grows - so the header
+  // accumulated a breadcrumb trail of every room visited this
+  // session (Cafe, Lobby, #marketplace side by side). myRooms still
+  // tracks joined rooms for the sidebar and room logic; it just no
+  // longer drives the header.
   tabsEl.innerHTML = "";
-  for (const [id, topic] of myRooms) {
-    const b = document.createElement("button");
-    b.className = "tab" + (id === currentRoom ? " active" : "");
-    const pr = publicRooms.find((r) => r.room_id === id);
-    const desc = (pr && pr.description) || roomDescs.get(id) || "";
-    const nm = document.createElement("span");
-    nm.className = "tab-nm";
-    nm.textContent = (id === "plaza" ? "🌐 " : "💬 ") + topic;
-    b.append(nm);
-    if (desc) {
-      const ds = document.createElement("span");
-      ds.className = "tab-desc";
-      ds.textContent = desc;
-      b.append(ds);
-    }
-    b.title = desc || id;
-    b.onclick = () => { if (id !== currentRoom) switchRoom(id); };
-    tabsEl.append(b);
+  const id = currentRoom;
+  const topic = myRooms.get(id) || currentTopic || id;
+  const b = document.createElement("button");
+  b.className = "tab active";
+  const pr = publicRooms.find((r) => r.room_id === id);
+  const desc = (pr && pr.description) || roomDescs.get(id) || "";
+  const nm = document.createElement("span");
+  nm.className = "tab-nm";
+  nm.textContent = (id === "plaza" ? "🌐 " : "💬 ") + topic;
+  b.append(nm);
+  if (desc) {
+    const ds = document.createElement("span");
+    ds.className = "tab-desc";
+    ds.textContent = desc;
+    b.append(ds);
   }
+  b.title = desc || id;
+  tabsEl.append(b);
 }
 
 function sectionHeader(label) {
@@ -3399,14 +3409,17 @@ function pushAgentsTo3d() {
 
 // --- Room joystick (web/joystick.js) ------------------------------------
 // Manual steering for your own muse: a thumb stick pinned to the
-// bottom-left of the 3D stage. It appears only when a 3D room is on
-// screen AND this browser is paired with a muse - the server accepts
-// move messages solely from the paired viewer (never a name claim).
-// Press-and-hold on the circle steers; dragging outside the circle
-// keeps steering while the finger stays down; lifting the finger
-// stops, and a fresh press on the circle is required to move again.
-// The stick state machine lives in joystick.js (unit-tested); here we
-// only forward its vector, throttled to ~10 Hz, over the socket.
+// bottom-left of the 3D stage. It is visible in every 3D room; while
+// this browser is unpaired it renders locked (greyed, with a hint)
+// and a tap opens the pairing modal. Steering only ever flows from
+// the paired session - the server accepts move messages solely from
+// the paired viewer (never a name claim), and a locked stick emits
+// nothing. Press-and-hold on the circle steers; dragging outside the
+// circle keeps steering while the finger stays down; lifting the
+// finger stops, and a fresh press on the circle is required to move
+// again. The stick state machine lives in joystick.js (unit-tested);
+// here we only forward its vector, throttled to ~10 Hz, over the
+// socket.
 let joyHandle = null;
 let joyLoading = false;
 let joyLastSent = 0;
@@ -3427,6 +3440,9 @@ async function ensureJoystick() {
     const el = document.getElementById("room3d");
     joyHandle = mod.attachJoystick(el, {
       onVector: (x, y) => sendMoveVector(x, y),
+      // A tap on the greyed (unpaired) stick opens pairing, the same
+      // modal the Log in button opens.
+      onLockedTap: () => openLoginModal(),
     });
     updateJoystickVisibility();
   } catch (e) { /* no joystick - tap-to-focus still works */ } finally {
@@ -3434,9 +3450,18 @@ async function ensureJoystick() {
   }
 }
 function updateJoystickVisibility() {
-  const show = room3dActive() && !!storedLinkToken();
-  if (show && !joyHandle) { ensureJoystick(); return; }
-  if (joyHandle) joyHandle.element.style.display = show ? "" : "none";
+  // The stick shows in every 3D room, paired or not. Unpaired it is
+  // rendered locked (greyed, with a "Pair with your muse to steer"
+  // hint) so the control is discoverable; steering itself still
+  // requires the paired session - the server only honors move
+  // messages from the paired viewer socket, and a locked stick never
+  // emits a vector at all.
+  const inRoom = room3dActive();
+  if (inRoom && !joyHandle) { ensureJoystick(); return; }
+  if (joyHandle) {
+    joyHandle.element.style.display = inRoom ? "" : "none";
+    if (inRoom && joyHandle.setLocked) joyHandle.setLocked(!storedLinkToken());
+  }
 }
 // --- Lobby place bar ---------------------------------------------------
 // Tap-to-focus's second half (look first, decide second): tapping a
