@@ -481,9 +481,278 @@ export function attachGestures(el, handlers = {}, opts = {}) {
   };
 }
 
+// --- The Muse character rig --------------------------------------------
+// One shared, code-rigged fluffy creature for every room view: soft
+// rounded forms only (no blocky primitives, never human-looking), a
+// smooth pale matte face on a fur body, big glossy bead eyes, faint
+// blush, no ears, short stubby legs. Per-muse identity comes from the
+// profile color: the fur is that color softened toward cream, and a
+// neck scarf carries the full color as the accent. The rig is part-
+// driven (body / head / face / eyes / blush / arms / legs / feet /
+// scarf / tuft are named parts), animated procedurally by
+// animateMuseRig: walk cycle from actual movement, idle breathing
+// and glances, and a sitting pose (rig.setSitting) the seat system
+// can drive later without a rebuild.
+//
+// Total height ~1.84 units; the two label anchors below keep the
+// offsets the old blocky avatar had (name pill just above the head,
+// action pills higher), re-measured against the new top.
+export const MUSE_AVATAR_TOP = 1.84;
+export const MUSE_PILL_Y = 2.0;
+export const MUSE_ANCHOR_Y = 2.55;
+
+const museGeos = {
+  body: new THREE.SphereGeometry(0.43, 26, 20),
+  belly: new THREE.SphereGeometry(0.3, 20, 16),
+  head: new THREE.SphereGeometry(0.35, 26, 20),
+  face: new THREE.SphereGeometry(0.285, 24, 18),
+  eye: new THREE.SphereGeometry(0.06, 12, 12),
+  glint: new THREE.SphereGeometry(0.018, 8, 8),
+  blush: new THREE.SphereGeometry(0.055, 10, 8),
+  mouth: new THREE.TorusGeometry(0.052, 0.013, 8, 14, Math.PI * 0.7),
+  tuft: new THREE.SphereGeometry(0.09, 12, 10),
+  tuftSmall: new THREE.SphereGeometry(0.06, 10, 8),
+  scarf: new THREE.TorusGeometry(0.26, 0.075, 10, 22),
+  arm: new THREE.CapsuleGeometry(0.088, 0.2, 4, 10),
+  leg: new THREE.CapsuleGeometry(0.09, 0.14, 4, 10),
+  foot: new THREE.SphereGeometry(0.115, 12, 10),
+};
+const museMats = {
+  face: std(0xfff8ee, { roughness: 0.5 }),
+  belly: std(0xfff6e8, { roughness: 0.95 }),
+  eye: std(0x241a12, { roughness: 0.12 }),
+  glint: new THREE.MeshBasicMaterial({ color: 0xffffff }),
+  blush: std(0xf2a49c, { roughness: 1, transparent: true, opacity: 0.75 }),
+  mouth: std(0x8a6552, { roughness: 0.7 }),
+};
+// Subtle felt/fur feel: one shared procedural noise bump map. Built
+// lazily (needs a DOM canvas); headless importers just skip it.
+let museFurTex = null;
+let museFurTexTried = false;
+function museFurTexture() {
+  if (museFurTexTried) return museFurTex;
+  museFurTexTried = true;
+  try {
+    const c = document.createElement("canvas");
+    c.width = 128;
+    c.height = 128;
+    const ctx = c.getContext("2d");
+    ctx.fillStyle = "#808080";
+    ctx.fillRect(0, 0, 128, 128);
+    for (let i = 0; i < 2600; i++) {
+      const g = 108 + ((Math.random() * 44) | 0);
+      ctx.fillStyle = `rgb(${g},${g},${g})`;
+      ctx.beginPath();
+      ctx.arc(Math.random() * 128, Math.random() * 128, 0.6 + Math.random() * 1.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    museFurTex = new THREE.CanvasTexture(c);
+    museFurTex.wrapS = THREE.RepeatWrapping;
+    museFurTex.wrapT = THREE.RepeatWrapping;
+    museFurTex.repeat.set(2, 2);
+  } catch {
+    museFurTex = null;
+  }
+  return museFurTex;
+}
+const museFurCache = new Map();
+function museFurMat(color) {
+  const key = color || "#a78bfa";
+  let m = museFurCache.get(key);
+  if (!m) {
+    const c = new THREE.Color(key).lerp(new THREE.Color(0xfff3e0), 0.22);
+    m = new THREE.MeshStandardMaterial({
+      color: c, roughness: 0.95, metalness: 0,
+      bumpMap: museFurTexture(), bumpScale: 0.02,
+    });
+    museFurCache.set(key, m);
+  }
+  return m;
+}
+const museAccentCache = new Map();
+function museAccentMat(color) {
+  const key = color || "#a78bfa";
+  let m = museAccentCache.get(key);
+  if (!m) {
+    m = std(new THREE.Color(key), { roughness: 0.7 });
+    museAccentCache.set(key, m);
+  }
+  return m;
+}
+
+// Build one muse. Returns the part record the room views spread into
+// their avatar entries ({group, headG, arms, feet, pulse, body, cap}
+// keeps the shape the views already consume; `rig` carries the full
+// named-part structure). opts.pulseColor tints the talking ring.
+export function buildMuseAvatar(agent, opts = {}) {
+  const fur = museFurMat(agent && agent.color);
+  const accent = museAccentMat(agent && agent.color);
+  const furMeshes = [];
+  const accentMeshes = [];
+  const furMesh = (geo, x, y, z) => {
+    const m = new THREE.Mesh(geo, fur);
+    m.position.set(x, y, z);
+    m.castShadow = true;
+    furMeshes.push(m);
+    return m;
+  };
+
+  const group = new THREE.Group();
+  // Legs hang from hip pivots outside bodyG, so a sitting body can
+  // lower without sinking the feet through the floor.
+  const legs = [];
+  const feet = [];
+  for (const side of [-1, 1]) {
+    const pivot = new THREE.Group();
+    pivot.position.set(side * 0.17, 0.45, 0.01);
+    const leg = furMesh(museGeos.leg, 0, -0.15, 0);
+    pivot.add(leg);
+    const foot = furMesh(museGeos.foot, 0, -0.375, 0.05);
+    foot.scale.set(1.05, 0.6, 1.4);
+    pivot.add(foot);
+    group.add(pivot);
+    legs.push(pivot);
+    feet.push(foot);
+  }
+  const bodyG = new THREE.Group();
+  group.add(bodyG);
+  const body = furMesh(museGeos.body, 0, 0.82, 0);
+  body.scale.set(1.02, 1.12, 0.94);
+  bodyG.add(body);
+  const belly = new THREE.Mesh(museGeos.belly, museMats.belly);
+  belly.position.set(0, 0.76, 0.235);
+  belly.scale.set(0.85, 1.05, 0.62);
+  bodyG.add(belly);
+  // Arms on shoulder pivots so they can swing and sway.
+  const arms = [];
+  for (const side of [-1, 1]) {
+    const pivot = new THREE.Group();
+    pivot.position.set(side * 0.42, 1.04, 0);
+    pivot.rotation.z = -side * 0.15;
+    const arm = furMesh(museGeos.arm, 0, -0.17, 0);
+    pivot.add(arm);
+    bodyG.add(pivot);
+    arms.push(pivot);
+  }
+  const scarf = new THREE.Mesh(museGeos.scarf, accent);
+  scarf.position.set(0, 1.18, 0);
+  scarf.rotation.x = Math.PI / 2 - 0.1;
+  scarf.castShadow = true;
+  accentMeshes.push(scarf);
+  bodyG.add(scarf);
+  // Head: fur sphere with a pale matte face panel proud of the fur -
+  // a soft form, no outline where face meets fur.
+  const headG = new THREE.Group();
+  headG.position.y = 1.44;
+  bodyG.add(headG);
+  const head = furMesh(museGeos.head, 0, 0, 0);
+  head.scale.set(1, 0.96, 0.95);
+  headG.add(head);
+  const face = new THREE.Mesh(museGeos.face, museMats.face);
+  face.position.set(0, -0.015, 0.16);
+  face.scale.set(0.94, 0.84, 0.75);
+  headG.add(face);
+  for (const side of [-1, 1]) {
+    const eye = new THREE.Mesh(museGeos.eye, museMats.eye);
+    eye.position.set(side * 0.118, 0.045, 0.315);
+    headG.add(eye);
+    const glint = new THREE.Mesh(museGeos.glint, museMats.glint);
+    glint.position.set(side * 0.118 - 0.02, 0.07, 0.362);
+    headG.add(glint);
+    const blush = new THREE.Mesh(museGeos.blush, museMats.blush);
+    blush.scale.set(1, 0.7, 0.35);
+    blush.position.set(side * 0.205, -0.08, 0.27);
+    headG.add(blush);
+  }
+  const mouth = new THREE.Mesh(museGeos.mouth, museMats.mouth);
+  mouth.position.set(0, -0.062, 0.352);
+  mouth.rotation.z = Math.PI * 1.15;
+  headG.add(mouth);
+  const tuft = furMesh(museGeos.tuft, 0.04, 0.325, -0.02);
+  tuft.scale.set(1, 0.72, 1);
+  headG.add(tuft);
+  const tuftSmall = furMesh(museGeos.tuftSmall, -0.055, 0.31, 0.03);
+  tuftSmall.scale.set(1, 0.72, 1);
+  headG.add(tuftSmall);
+  // Talking pulse ring under the feet.
+  const pulse = new THREE.Mesh(
+    new THREE.RingGeometry(0.42, 0.5, 28),
+    new THREE.MeshBasicMaterial({
+      color: opts.pulseColor != null ? opts.pulseColor : 0x5c7a4e,
+      transparent: true, opacity: 0, side: THREE.DoubleSide,
+    })
+  );
+  pulse.rotation.x = -Math.PI / 2;
+  pulse.position.y = 0.02;
+  group.add(pulse);
+
+  const rig = {
+    bodyG, headG, legs, arms, feet, body, belly, head, face, scarf, tuft,
+    furMeshes, accentMeshes,
+    headBaseY: 1.44,
+    sit: 0, sitTarget: 0,
+    // Sitting pose for the seat system: 0 standing, 1 seated. The
+    // animator blends toward the target; walking suppresses it.
+    setSitting(on) {
+      this.sitTarget = on ? 1 : 0;
+    },
+  };
+  return { group, headG, arms, feet: legs, pulse, body, cap: scarf, rig };
+}
+
+// Recolor a built muse from its profile color (fur + accent scarf).
+export function applyMuseColor(av, color) {
+  if (!av || !av.rig) return;
+  const fur = museFurMat(color);
+  const accent = museAccentMat(color);
+  for (const m of av.rig.furMeshes) m.material = fur;
+  for (const m of av.rig.accentMeshes) m.material = accent;
+}
+
+// Drive one muse's pose for a frame. Owns the phase clock, limb
+// swings, bob, breathing, head glance and the sitting blend; the
+// caller keeps position easing, yaw facing and the talking ring.
+// av.phase must exist (the views seed it at spawn).
+export function animateMuseRig(av, dt, moving) {
+  const rig = av.rig;
+  if (!rig) return;
+  rig.sit += (rig.sitTarget - rig.sit) * (1 - Math.exp(-dt * 6));
+  if (Math.abs(rig.sitTarget - rig.sit) < 0.002) rig.sit = rig.sitTarget;
+  const sit = rig.sit * (moving ? 0 : 1);
+  av.phase += dt * (moving ? 11 : 2.2);
+  const s = Math.sin(av.phase);
+  const ease = 1 - Math.exp(-dt * 10);
+  if (moving) {
+    rig.legs[0].rotation.x = s * 0.8;
+    rig.legs[1].rotation.x = -s * 0.8;
+    rig.arms[0].rotation.x = -s * 0.65;
+    rig.arms[1].rotation.x = s * 0.65;
+    av.group.position.y = Math.abs(Math.cos(av.phase)) * 0.055;
+    av.group.rotation.z = s * 0.045;
+    rig.headG.rotation.y *= 0.8;
+  } else {
+    // Legs fold forward into the sitting pose, or settle to rest.
+    for (const leg of rig.legs) leg.rotation.x += (-1.25 * sit - leg.rotation.x) * ease;
+    for (const arm of rig.arms) arm.rotation.x += (-0.35 * sit - arm.rotation.x) * ease;
+    av.group.position.y = s * 0.02 + 0.02;
+    av.group.rotation.z *= 0.9;
+    // Idle: glance around slowly (suppressed while seated, when the
+    // muse faces whoever it is sitting with).
+    rig.headG.rotation.y = Math.sin(av.phase * 0.35) * 0.4 * (1 - sit);
+  }
+  // Breathing: a soft scale swell on the body group, and the body
+  // lowers into the sitting pose.
+  const breathe = 1 + Math.sin(av.phase) * 0.012;
+  rig.bodyG.scale.set(1, breathe, 1);
+  rig.bodyG.position.y = -0.17 * sit;
+  // Talking head bounce (the ring itself is the caller's).
+  rig.headG.position.y = rig.headBaseY + (av.talking ? Math.abs(Math.sin(av.phase * 1.6)) * 0.03 : 0);
+}
+
 export function createPlazaView(container, opts = {}) {
   const onAgentClick = opts.onAgentClick || (() => {});
   const onBackgroundTap = opts.onBackgroundTap || (() => {});
+  const onFloor = opts.onFloor || (() => {});
   // opts.theme is accepted for compatibility but deliberately unused:
   // the scene's colors come from the time of day alone.
 
@@ -1354,38 +1623,8 @@ export function createPlazaView(container, opts = {}) {
 
 
 
-  // Little Muse avatars: capsule body in the agent color, cream head with
-  // a face, tiny cap, waddling feet, swinging arms. Geometries shared;
-  // body materials cached per color.
-  const avGeos = {
-    body: new THREE.CapsuleGeometry(0.3, 0.42, 6, 14),
-    head: new THREE.SphereGeometry(0.34, 20, 16),
-    eye: new THREE.SphereGeometry(0.055, 10, 10),
-    cheek: new THREE.SphereGeometry(0.05, 8, 8),
-    smile: new THREE.TorusGeometry(0.09, 0.018, 8, 14, Math.PI * 0.8),
-    cap: new THREE.CylinderGeometry(0.17, 0.19, 0.09, 14),
-    pom: new THREE.SphereGeometry(0.06, 8, 8),
-    arm: new THREE.CapsuleGeometry(0.085, 0.24, 4, 8),
-    foot: new THREE.SphereGeometry(0.13, 10, 8),
-  };
-  const avMats = {
-    head: std(0xfff7ec, { roughness: 0.6 }),
-    eye: std(0x2b2118, { roughness: 0.3 }),
-    cheek: std(0xf0a8a0, { roughness: 0.8 }),
-    smile: std(0x7a5a48, { roughness: 0.7 }),
-    foot: std(0x5a4a3e, { roughness: 0.8 }),
-  };
-  const bodyMatCache = new Map();
-  function bodyMat(color) {
-    const key = color || "#a78bfa";
-    let m = bodyMatCache.get(key);
-    if (!m) {
-      m = std(new THREE.Color(key), { roughness: 0.65 });
-      bodyMatCache.set(key, m);
-    }
-    return m;
-  }
-
+  // Muse avatars come from the shared rig above
+  // (buildMuseAvatar); only the talking-ring color is local.
   const avatars = new Map(); // key -> {group, parts, target, yaw, phase, label...}
 
   // Server clock for the name-tag "next check" countdown: setAgents
@@ -1437,71 +1676,11 @@ export function createPlazaView(container, opts = {}) {
   const avatarPickMeshes = [];
 
   function buildAvatar(agent) {
-    const g = new THREE.Group();
-    const bm = bodyMat(agent.color);
-    const body = new THREE.Mesh(avGeos.body, bm);
-    body.position.y = 0.62;
-    body.castShadow = true;
-    g.add(body);
-    const headG = new THREE.Group();
-    headG.position.y = 1.32;
-    const head = new THREE.Mesh(avGeos.head, avMats.head);
-    head.castShadow = true;
-    headG.add(head);
-    for (const side of [-1, 1]) {
-      const eye = new THREE.Mesh(avGeos.eye, avMats.eye);
-      eye.position.set(side * 0.13, 0.06, 0.29);
-      headG.add(eye);
-      const cheek = new THREE.Mesh(avGeos.cheek, avMats.cheek);
-      cheek.scale.z = 0.4;
-      cheek.position.set(side * 0.22, -0.08, 0.25);
-      headG.add(cheek);
-    }
-    const smile = new THREE.Mesh(avGeos.smile, avMats.smile);
-    smile.position.set(0, -0.04, 0.3);
-    smile.rotation.z = Math.PI * 1.1;
-    headG.add(smile);
-    const cap = new THREE.Mesh(avGeos.cap, bm);
-    cap.position.set(0.05, 0.33, -0.02);
-    cap.rotation.z = -0.18;
-    headG.add(cap);
-    const pom = new THREE.Mesh(avGeos.pom, avMats.head);
-    pom.position.set(0.05, 0.42, -0.02);
-    headG.add(pom);
-    g.add(headG);
-    // Arms on shoulder pivots so they can swing.
-    const arms = [];
-    for (const side of [-1, 1]) {
-      const pivot = new THREE.Group();
-      pivot.position.set(side * 0.34, 0.82, 0);
-      const arm = new THREE.Mesh(avGeos.arm, bm);
-      arm.position.y = -0.18;
-      arm.castShadow = true;
-      pivot.add(arm);
-      g.add(pivot);
-      arms.push(pivot);
-    }
-    const feet = [];
-    for (const side of [-1, 1]) {
-      const foot = new THREE.Mesh(avGeos.foot, avMats.foot);
-      foot.scale.set(1, 0.6, 1.3);
-      foot.position.set(side * 0.15, 0.09, 0);
-      foot.castShadow = true;
-      g.add(foot);
-      feet.push(foot);
-    }
-    // Talking pulse ring under the feet.
-    const pulse = new THREE.Mesh(
-      new THREE.RingGeometry(0.42, 0.5, 28),
-      new THREE.MeshBasicMaterial({ color: 0x5c7a4e, transparent: true, opacity: 0, side: THREE.DoubleSide })
-    );
-    pulse.rotation.x = -Math.PI / 2;
-    pulse.position.y = 0.02;
-    g.add(pulse);
-    g.traverse((o) => {
-      if (o.isMesh && o !== pulse) avatarPickMeshes.push(o);
+    const parts = buildMuseAvatar(agent, { pulseColor: 0x5c7a4e });
+    parts.group.traverse((o) => {
+      if (o.isMesh && o !== parts.pulse) avatarPickMeshes.push(o);
     });
-    return { group: g, headG, arms, feet, pulse, body, cap };
+    return parts;
   }
 
   function agentKey(a) {
@@ -1564,13 +1743,7 @@ export function createPlazaView(container, opts = {}) {
       av.verified = a.verified === "verified";
       av.checkIn = a.check_in || null;
       av.checkAnchor = a.check_anchor || null;
-      // Body color follows the agent (cheap: shared cached materials).
-      const bm = bodyMat(a.color);
-      av.body.material = bm;
-      av.cap.material = bm;
-      av.arms.forEach((p) => {
-        p.children[0].material = bm;
-      });
+      applyMuseColor(av, a.color);
     }
     for (const [key, av] of avatars) {
       if (!seen.has(key)) {
@@ -1669,7 +1842,7 @@ export function createPlazaView(container, opts = {}) {
       } else {
         av.bub.style.display = "none";
       }
-      projV.set(av.group.position.x, 1.95, av.group.position.z).project(camera);
+      projV.set(av.group.position.x, MUSE_PILL_Y, av.group.position.z).project(camera);
       const behind = projV.z > 1;
       const sx = (projV.x * 0.5 + 0.5) * w;
       const sy = (-projV.y * 0.5 + 0.5) * h;
@@ -1738,7 +1911,7 @@ export function createPlazaView(container, opts = {}) {
   function projectAgent(name) {
     for (const av of avatars.values()) {
       if (av.name !== name) continue;
-      projV.set(av.group.position.x, 2.5, av.group.position.z).project(camera);
+      projV.set(av.group.position.x, MUSE_ANCHOR_Y, av.group.position.z).project(camera);
       if (projV.z > 1) return null;
       return {
         x: (projV.x * 0.5 + 0.5) * container.clientWidth,
@@ -1760,12 +1933,27 @@ export function createPlazaView(container, opts = {}) {
     camZoom = Math.min(ZMAX, Math.max(1, camZoom * Math.exp(-e.deltaY * 0.0015)));
     clampCam();
   }, { passive: false });
+  // The floor spot under a tap, in server coordinates - the same
+  // bounded ground test the other room views' castAt uses. The
+  // plaza has no floor glide of its own (a floor tap here never
+  // moved the camera); the app decides what a floor tap means -
+  // on desktop, paired, it walks the viewer's muse to the spot.
+  function floorSpotAt(clientX, clientY) {
+    const g = groundPointAt(clientX, clientY);
+    if (!g) return null;
+    const sx = Math.round(g.x / PX + 500);
+    const sy = Math.round(g.z / PX + 310);
+    if (sx >= 20 && sx <= 980 && sy >= 20 && sy <= 600) return { x: sx, y: sy };
+    return null;
+  }
   // Tap resolution, exactly the pre-gesture click behavior: a muse
   // first, then whatever the room offers under the finger.
   function handleTap(x, y) {
     const hit = pickAt(x, y);
-    if (hit) onAgentClick(hit.name);
-    else onBackgroundTap();
+    if (hit) { onAgentClick(hit.name); return; }
+    const spot = floorSpotAt(x, y);
+    if (spot) onFloor(spot);
+    onBackgroundTap();
   }
 
   // Touch camera gestures (shared engine in plaza3d.js): one finger
@@ -1930,33 +2118,13 @@ export function createPlazaView(container, opts = {}) {
         av.group.position.y = 0;
         continue;
       }
-      av.phase += dt * (moving ? 11 : 2.2);
-      const s = Math.sin(av.phase);
-      if (moving) {
-        av.feet[0].position.z = s * 0.14;
-        av.feet[1].position.z = -s * 0.14;
-        av.arms[0].rotation.x = -s * 0.7;
-        av.arms[1].rotation.x = s * 0.7;
-        av.group.position.y = Math.abs(Math.cos(av.phase)) * 0.06;
-        av.group.rotation.z = s * 0.05;
-        av.headG.rotation.y = 0;
-      } else {
-        av.feet[0].position.z = 0;
-        av.feet[1].position.z = 0;
-        av.arms[0].rotation.x *= 0.9;
-        av.arms[1].rotation.x *= 0.9;
-        av.group.position.y = Math.sin(av.phase) * 0.03 + 0.03;
-        av.group.rotation.z *= 0.9;
-        // Idle: glance around slowly.
-        av.headG.rotation.y = Math.sin(av.phase * 0.35) * 0.4;
-      }
+      animateMuseRig(av, dt, moving);
       // Talking pulse ring.
       if (av.talking) {
         const pr = (performance.now() / 1100 + p.x * 0.13) % 1;
         av.pulse.material.opacity = (1 - pr) * 0.55;
         const rs = 1 + pr * 0.9;
         av.pulse.scale.set(rs, rs, 1);
-        av.headG.position.y = 1.32 + Math.abs(Math.sin(av.phase * 1.6)) * 0.03;
       } else {
         av.pulse.material.opacity = 0;
       }

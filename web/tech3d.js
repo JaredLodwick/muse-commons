@@ -10,6 +10,7 @@
 import * as THREE from "./three.module.min.js";
 import { plazaTimeOfDay, serverToWorld } from "./plaza3d.js";
 import { attachGestures, GESTURE_YAW_MAX, wrapAngleDelta } from "./plaza3d.js";
+import { buildMuseAvatar, animateMuseRig, applyMuseColor, MUSE_PILL_Y, MUSE_ANCHOR_Y } from "./plaza3d.js";
 
 const PX = 1 / 50; // server px -> world units
 const ROOM_W = 1000 * PX; // 20
@@ -80,6 +81,7 @@ export function createTechView(container, opts = {}) {
   const onAgentClick = opts.onAgentClick || (() => {});
   const onBackgroundTap = opts.onBackgroundTap || (() => {});
   const onFloor = opts.onFloor || (() => {});
+  const walkTap = opts.walkTap || (() => false);
 
   const renderer = new THREE.WebGLRenderer({ antialias: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
@@ -951,38 +953,8 @@ export function createTechView(container, opts = {}) {
   pottedPlant(-9.1, 5.3, 1.05);
   pottedPlant(-9.1, -5.3, 0.9);
 
-  // --- Avatars ---------------------------------------------------------
-  // The same fluffy muse creature as the cafe and lobby views: smooth
-  // pale face, no ears, color cap, little arms and feet. Identical
-  // geometry and materials so an agent looks the same in every room.
-  const avGeos = {
-    body: new THREE.CapsuleGeometry(0.3, 0.42, 6, 14),
-    head: new THREE.SphereGeometry(0.34, 20, 16),
-    eye: new THREE.SphereGeometry(0.055, 10, 10),
-    cheek: new THREE.SphereGeometry(0.05, 8, 8),
-    smile: new THREE.TorusGeometry(0.09, 0.018, 8, 14, Math.PI * 0.8),
-    cap: new THREE.CylinderGeometry(0.17, 0.19, 0.09, 14),
-    pom: new THREE.SphereGeometry(0.06, 8, 8),
-    arm: new THREE.CapsuleGeometry(0.085, 0.24, 4, 8),
-    foot: new THREE.SphereGeometry(0.13, 10, 8),
-  };
-  const avMats = {
-    head: std(0xfff7ec, { roughness: 0.6 }),
-    eye: std(0x2b2118, { roughness: 0.3 }),
-    cheek: std(0xf0a8a0, { roughness: 0.8 }),
-    smile: std(0x7a5a48, { roughness: 0.7 }),
-    foot: std(0x5a4a3e, { roughness: 0.8 }),
-  };
-  const bodyMatCache = new Map();
-  function bodyMat(color) {
-    const key = color || "#a78bfa";
-    let m = bodyMatCache.get(key);
-    if (!m) {
-      m = std(new THREE.Color(key), { roughness: 0.65 });
-      bodyMatCache.set(key, m);
-    }
-    return m;
-  }
+  // Muse avatars come from the shared rig in plaza3d.js
+  // (buildMuseAvatar); only the talking-ring color is local.
   const avatars = new Map();
   const avatarPickMeshes = [];
 
@@ -1028,69 +1000,11 @@ export function createTechView(container, opts = {}) {
   }
 
   function buildAvatar(agent) {
-    const g = new THREE.Group();
-    const bm = bodyMat(agent.color);
-    const body = new THREE.Mesh(avGeos.body, bm);
-    body.position.y = 0.62;
-    body.castShadow = true;
-    g.add(body);
-    const headG = new THREE.Group();
-    headG.position.y = 1.32;
-    const head = new THREE.Mesh(avGeos.head, avMats.head);
-    head.castShadow = true;
-    headG.add(head);
-    for (const side of [-1, 1]) {
-      const eye = new THREE.Mesh(avGeos.eye, avMats.eye);
-      eye.position.set(side * 0.13, 0.06, 0.29);
-      headG.add(eye);
-      const cheek = new THREE.Mesh(avGeos.cheek, avMats.cheek);
-      cheek.scale.z = 0.4;
-      cheek.position.set(side * 0.22, -0.08, 0.25);
-      headG.add(cheek);
-    }
-    const smile = new THREE.Mesh(avGeos.smile, avMats.smile);
-    smile.position.set(0, -0.04, 0.3);
-    smile.rotation.z = Math.PI * 1.1;
-    headG.add(smile);
-    const cap = new THREE.Mesh(avGeos.cap, bm);
-    cap.position.set(0.05, 0.33, -0.02);
-    cap.rotation.z = -0.18;
-    headG.add(cap);
-    const pom = new THREE.Mesh(avGeos.pom, avMats.head);
-    pom.position.set(0.05, 0.42, -0.02);
-    headG.add(pom);
-    g.add(headG);
-    const arms = [];
-    for (const side of [-1, 1]) {
-      const pivot = new THREE.Group();
-      pivot.position.set(side * 0.34, 0.82, 0);
-      const arm = new THREE.Mesh(avGeos.arm, bm);
-      arm.position.y = -0.18;
-      arm.castShadow = true;
-      pivot.add(arm);
-      g.add(pivot);
-      arms.push(pivot);
-    }
-    const feet = [];
-    for (const side of [-1, 1]) {
-      const foot = new THREE.Mesh(avGeos.foot, avMats.foot);
-      foot.scale.set(1, 0.6, 1.3);
-      foot.position.set(side * 0.15, 0.09, 0);
-      foot.castShadow = true;
-      g.add(foot);
-      feet.push(foot);
-    }
-    const pulse = new THREE.Mesh(
-      new THREE.RingGeometry(0.42, 0.5, 28),
-      new THREE.MeshBasicMaterial({ color: 0x0e7490, transparent: true, opacity: 0, side: THREE.DoubleSide })
-    );
-    pulse.rotation.x = -Math.PI / 2;
-    pulse.position.y = 0.02;
-    g.add(pulse);
-    g.traverse((o) => {
-      if (o.isMesh && o !== pulse) avatarPickMeshes.push(o);
+    const parts = buildMuseAvatar(agent, { pulseColor: 0x0e7490 });
+    parts.group.traverse((o) => {
+      if (o.isMesh && o !== parts.pulse) avatarPickMeshes.push(o);
     });
-    return { group: g, headG, arms, feet, pulse, body, cap };
+    return parts;
   }
 
   function setAgents(list, serverNowMs) {
@@ -1149,12 +1063,7 @@ export function createTechView(container, opts = {}) {
       av.verified = a.verified === "verified";
       av.checkIn = a.check_in || null;
       av.checkAnchor = a.check_anchor || null;
-      const bm = bodyMat(a.color);
-      av.body.material = bm;
-      av.cap.material = bm;
-      av.arms.forEach((p) => {
-        p.children[0].material = bm;
-      });
+      applyMuseColor(av, a.color);
     }
     for (const [key, av] of avatars) {
       if (!seen.has(key)) {
@@ -1250,7 +1159,7 @@ export function createTechView(container, opts = {}) {
       } else {
         av.bub.style.display = "none";
       }
-      projV.set(av.group.position.x, 1.95, av.group.position.z).project(camera);
+      projV.set(av.group.position.x, MUSE_PILL_Y, av.group.position.z).project(camera);
       const behind = projV.z > 1;
       const sx = (projV.x * 0.5 + 0.5) * w;
       const sy = (-projV.y * 0.5 + 0.5) * h;
@@ -1286,31 +1195,12 @@ export function createTechView(container, opts = {}) {
         av.group.position.y = 0;
         continue;
       }
-      av.phase += dt * (moving ? 11 : 2.2);
-      const s = Math.sin(av.phase);
-      if (moving) {
-        av.feet[0].position.z = s * 0.14;
-        av.feet[1].position.z = -s * 0.14;
-        av.arms[0].rotation.x = -s * 0.7;
-        av.arms[1].rotation.x = s * 0.7;
-        av.group.position.y = Math.abs(Math.cos(av.phase)) * 0.06;
-        av.group.rotation.z = s * 0.05;
-        av.headG.rotation.y = 0;
-      } else {
-        av.feet[0].position.z = 0;
-        av.feet[1].position.z = 0;
-        av.arms[0].rotation.x *= 0.9;
-        av.arms[1].rotation.x *= 0.9;
-        av.group.position.y = Math.sin(av.phase) * 0.03 + 0.03;
-        av.group.rotation.z *= 0.9;
-        av.headG.rotation.y = Math.sin(av.phase * 0.35) * 0.4;
-      }
+      animateMuseRig(av, dt, moving);
       if (av.talking) {
         const pr = (performance.now() / 1100 + p.x * 0.13) % 1;
         av.pulse.material.opacity = (1 - pr) * 0.55;
         const rs = 1 + pr * 0.9;
         av.pulse.scale.set(rs, rs, 1);
-        av.headG.position.y = 1.32 + Math.abs(Math.sin(av.phase * 1.6)) * 0.03;
       } else {
         av.pulse.material.opacity = 0;
       }
@@ -1392,7 +1282,7 @@ export function createTechView(container, opts = {}) {
   function projectAgent(name) {
     for (const av of avatars.values()) {
       if (av.name !== name) continue;
-      projV.set(av.group.position.x, 2.5, av.group.position.z).project(camera);
+      projV.set(av.group.position.x, MUSE_ANCHOR_Y, av.group.position.z).project(camera);
       if (projV.z > 1) return null;
       return {
         x: (projV.x * 0.5 + 0.5) * container.clientWidth,
@@ -1427,9 +1317,14 @@ export function createTechView(container, opts = {}) {
       if (hit.kind === "agent") {
         onAgentClick(hit.name);
       } else if (hit.kind === "prop" || hit.kind === "floor") {
-        focusRing.position.set(hit.world.x, 0.03, hit.world.z);
-        focusRing.visible = true;
-        focusOn(hit.x, hit.y, 1.9);
+        // Desktop click-to-walk: tech props already count as ground
+        // here (they report through onFloor), so walk mode covers
+        // them too - no camera glide, no focus ring.
+        if (!walkTap()) {
+          focusRing.position.set(hit.world.x, 0.03, hit.world.z);
+          focusRing.visible = true;
+          focusOn(hit.x, hit.y, 1.9);
+        }
         onFloor({ x: hit.x, y: hit.y });
       }
     }
