@@ -3154,7 +3154,9 @@ function sendToChat(room, me, target) {
   const mine = me.convoId ? convos.get(me.convoId) : null;
   if (mine && mine.members.includes(target.id)) return; // already together
   if (me.convoId) leaveConvo(room, me);
-  me.walkTo = null; // a directed visit supersedes a floor-click walk
+  // A directed visit supersedes a floor-click walk: end it (and
+  // tell the viewer, so its floor ring clears) before aiming.
+  if (me.walkTo) { me.walkTo = null; notifyWalkArrived(room, me); }
   me.visit = { targetId: target.id, ax: target.x, ay: target.y, dx: 0, dy: 0, arrivedAt: 0 };
   aimVisit(me, target);
 }
@@ -3234,6 +3236,20 @@ function sendToPoint(room, me, x, y) {
   return dest;
 }
 
+// Tell the paired viewer(s) that a click-to-walk has ended, so
+// the floor ring clears the moment the muse stops. The client
+// cannot judge arrival itself: plaza pathfinding snaps the stop
+// to the nearest free cell, which can sit ~90px from the
+// requested point - well beyond any proximity radius the client
+// could use - so the ring's lifetime is governed here, by the
+// walk's own lifecycle. Sent on every server-side end of a walk:
+// arrival at the point, the pathfinding-stall stop, and
+// supersession by a conversation or a directed visit.
+function notifyWalkArrived(room, a) {
+  const msg = { type: "walk_arrived", x: Math.round(a.x), y: Math.round(a.y), room_id: room.id };
+  for (const s of viewerSocketsForAgent(a.id)) send(s, msg);
+}
+
 // Per-tick walk upkeep: re-assert the destination (so a wander
 // retarget landing mid-walk cannot steal it), halt on arrival, then
 // clear the walk and hand the muse back to its normal behavior.
@@ -3245,7 +3261,7 @@ function sendToPoint(room, me, x, y) {
 function walkStep(room, a, now) {
   const w = a.walkTo;
   if (!w) return;
-  if (a.convoId) { a.walkTo = null; return; }
+  if (a.convoId) { a.walkTo = null; notifyWalkArrived(room, a); return; }
   // Manual steering wins while the joystick window is live; the
   // walk resumes when it lapses. (A fresh steer also clears the
   // walk outright - see the move handler.)
@@ -3254,6 +3270,7 @@ function walkStep(room, a, now) {
     a.walkTo = null;
     a.tx = a.x;
     a.ty = a.y;
+    notifyWalkArrived(room, a);
     return;
   }
   if (a.tx === w.x && a.ty === w.y) {
@@ -3265,6 +3282,7 @@ function walkStep(room, a, now) {
         a.walkTo = null;
         a.tx = a.x;
         a.ty = a.y;
+        notifyWalkArrived(room, a);
         return;
       }
     } else {
@@ -3369,6 +3387,18 @@ function socketsForAgent(agentId) {
   const out = [];
   wss.clients.forEach((ws) => {
     if (ws.readyState === 1 && ws.agentId === agentId) out.push(ws);
+  });
+  return out;
+}
+
+// Viewer (browser) sockets currently paired to an agent - the
+// complement of socketsForAgent, which matches the muse's own
+// agent sockets. Viewer-bound lifecycle notices (a walk ending)
+// go here, never to the muse itself: locomotion is not speech.
+function viewerSocketsForAgent(agentId) {
+  const out = [];
+  wss.clients.forEach((ws) => {
+    if (ws.readyState === 1 && ws.linkedAgentId === agentId) out.push(ws);
   });
   return out;
 }
@@ -6837,7 +6867,9 @@ wss.on("connection", (ws, req) => {
         a.steer = { x: vx, y: vy, t: now };
         if (vx || vy) {
           a.steerUntil = now + STEER_HOLD_MS;
-          a.walkTo = null; // steering takes over from a floor-click walk
+          // Steering takes over from a floor-click walk: end it
+          // (and tell the viewer, so its floor ring clears).
+          if (a.walkTo) { a.walkTo = null; notifyWalkArrived(room, a); }
         } else if (wasManual) {
           // Release: start the handover countdown and stop right here.
           a.steerUntil = now + STEER_HOLD_MS;

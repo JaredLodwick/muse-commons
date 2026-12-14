@@ -848,6 +848,14 @@ _ws.onmessage = (ev) => {
     // spot; the view clears it when the muse arrives.
     const v = roomViews[m.room_id];
     if (v && v.showWalkMarker) v.showWalkMarker(m.x, m.y);
+  } else if (m.type === "walk_arrived") {
+    // The muse's walk has ended server-side (it reached the
+    // point, stopped at the pathfinding snap, or was
+    // superseded): clear the room's walk-target ring now, on
+    // the walk's own lifecycle, instead of leaving it to the
+    // marker's backstop expiry.
+    const v = roomViews[m.room_id];
+    if (v && v.clearWalkMarker) v.clearWalkMarker();
   } else if (m.type === "error") {
     if (m.code === "BAD_LINK_TOKEN") {
       // Stored token rejected (revoked or past its 30-day expiry): drop it

@@ -214,6 +214,22 @@ async function clientChecks() {
   check("plaza: view accepts onFloor", plaza.includes("const onFloor = opts.onFloor || (() => {});"));
   check("plaza: floor taps report a bounded spot",
     plaza.includes("function floorSpotAt(") && plaza.includes("onFloor(spot)"));
+
+  // Walk-marker clearing is governed by the walk's lifecycle, not
+  // client-side proximity: the server sends walk_arrived when the
+  // walk ends, app.js routes it to the view's clearWalkMarker, and
+  // no view still carries the old within-0.9-units proximity check
+  // (which a pathfinding-snapped stop, ~90px from the ring, could
+  // never trip).
+  check("app.js handles walk_arrived and clears the marker",
+    app.includes('m.type === "walk_arrived"') && app.includes("clearWalkMarker"));
+  for (const room of [...castRooms, "plaza"]) {
+    const src = fs.readFileSync(path.join(REPO, "web", `${room}3d.js`), "utf8");
+    check(`${room}: view exposes clearWalkMarker`,
+      src.includes("function clearWalkMarker()") && src.includes("clearWalkMarker,"));
+    check(`${room}: marker clear is lifecycle-driven, not proximity`,
+      src.includes("walkMark.done") && !src.includes("walkMark.z) < 0.9"));
+  }
 }
 
 async function main() {
@@ -256,6 +272,22 @@ async function main() {
         try { w.send(JSON.stringify({ type: "heartbeat" })); } catch {}
       }
     }, 5000);
+    // Collect walk_arrived notices on the viewer socket: the
+    // server sends one each time a click-to-walk ends, and the
+    // client's floor ring clears on it.
+    const arrivedMsgs = [];
+    viewerWs.on("message", (raw) => {
+      let m; try { m = JSON.parse(raw); } catch { return; }
+      if (m.type === "walk_arrived") arrivedMsgs.push(m);
+    });
+    async function waitWalkArrived(count, timeoutMs = 30000) {
+      const t0 = Date.now();
+      while (Date.now() - t0 < timeoutMs) {
+        if (arrivedMsgs.length >= count) return arrivedMsgs[count - 1];
+        await sleep(200);
+      }
+      return null;
+    }
 
     // An unpaired viewer for the negative checks.
     const anonWs = await rawSocket();
@@ -291,9 +323,14 @@ async function main() {
     // a muse still walking to somewhere else blows through it.
     check("muse stops at the destination", dist(stopA, stopB) <= 30,
       `a=${JSON.stringify(stopA)} b=${JSON.stringify(stopB)}`);
-    const museWalkMsgs = museTypes.slice(typesBefore).filter((t) => t === "chat_prompt" || t === "walk_started");
+    const museWalkMsgs = museTypes.slice(typesBefore).filter((t) => t === "chat_prompt" || t === "walk_started" || t === "walk_arrived");
     check("the walk sends the muse no prompt and no ack", museWalkMsgs.length === 0,
       `got=${JSON.stringify(museWalkMsgs)}`);
+    const arr1 = await waitWalkArrived(1);
+    check("viewer is told the walk ended (walk_arrived)", !!arr1 && arr1.room_id === "plaza",
+      JSON.stringify(arrivedMsgs).slice(0, 160));
+    check("walk_arrived names the muse's stop point", !!arr1 && dist(arr1, dest1) <= 20,
+      `arr=${JSON.stringify(arr1)} dest=${JSON.stringify(dest1)}`);
 
     // 2. Retarget mid-walk: a second click elsewhere wins.
     const farA = { x: 500, y: 180 }; // back-center open floor
@@ -306,6 +343,9 @@ async function main() {
     const arrivedB = await waitArrival(track, "WalkMuse", destB);
     check("muse walks to the retargeted spot", arrivedB,
       `dest=${JSON.stringify(destB)} now=${JSON.stringify(track.agents.WalkMuse)}`);
+    const arr2 = await waitWalkArrived(2);
+    check("the retargeted walk also ends with walk_arrived", !!arr2 && dist(arr2, destB) <= 20,
+      `arr=${JSON.stringify(arr2)} dest=${JSON.stringify(destB)} count=${arrivedMsgs.length}`);
 
     // 3. Clamping: an out-of-room destination is clamped to the
     //    walkable margins (60..940, 80..560), in the ack already.
@@ -348,6 +388,34 @@ async function main() {
     const bad2 = await sendAndWait(viewerWs, { type: "walk_to" }, ["error", "walk_started"]);
     check("missing coordinates are refused INVALID_MESSAGE", bad2.type === "error" && bad2.code === "INVALID_MESSAGE",
       JSON.stringify(bad2).slice(0, 120));
+
+    // 8. Obstacle-snapped destination (the ring-lingers bug): the
+    //    click lands at the center of the olive-tree planter, so
+    //    pathfinding stops the muse at the nearest free cell -
+    //    measured ~90px from the requested point, twice the 45px
+    //    (0.9 world units) the old client-side proximity clear
+    //    needed, so that check could never retire the ring. The
+    //    server's walk_arrived is now the only thing that has to
+    //    fire, and it must name the actual stop point.
+    const snapDest = { x: 500, y: 330 }; // planter center (rect 440,270..560,390)
+    // Drain the section-6 walk's arrival notice first, so the
+    // count below is a clean baseline for the snapped walk.
+    {
+      const t0 = Date.now();
+      while (Date.now() - t0 < 20000 && !arrivedMsgs.some((m) => dist(m, destF) <= 25)) await sleep(200);
+    }
+    const before8 = arrivedMsgs.length;
+    const ackS = await sendAndWait(viewerWs, { type: "walk_to", x: snapDest.x, y: snapDest.y }, ["walk_started", "error"]);
+    check("snapped walk acks the requested point", ackS.type === "walk_started" && ackS.x === snapDest.x && ackS.y === snapDest.y,
+      JSON.stringify(ackS).slice(0, 120));
+    const arrS = await waitWalkArrived(before8 + 1, 45000);
+    check("walk_arrived fires for the snapped stop", !!arrS,
+      `count=${arrivedMsgs.length} before=${before8}`);
+    const stopS = { ...track.agents.WalkMuse };
+    check("the snapped stop is beyond the old proximity radius", dist(stopS, snapDest) > 45,
+      `stop=${JSON.stringify(stopS)} dest=${JSON.stringify(snapDest)} d=${dist(stopS, snapDest).toFixed(1)}`);
+    check("walk_arrived reports the actual stop point", !!arrS && dist(arrS, stopS) <= 25,
+      `arr=${JSON.stringify(arrS)} stop=${JSON.stringify(stopS)}`);
 
     clearInterval(beat);
     clearInterval(beat2);

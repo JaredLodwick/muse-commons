@@ -1198,8 +1198,9 @@ export function createIntroductionsView(container, opts = {}) {
   // A floor tap in walk mode drops it at the clicked spot, and the
   // app refines it to the server's clamped destination when the
   // walk_started ack arrives (showWalkMarker in the view API). It
-  // pulses with the ring's normal animation and fades out once the
-  // viewer's own muse arrives; the hold deadline is the backstop
+  // pulses with the ring's normal animation and fades out when
+  // the server ends the walk (walk_arrived -> clearWalkMarker);
+  // the hold deadline is the backstop
   // (short for the optimistic click marker, long for the acked one)
   // so it can never pulse forever. While walkMark is set the ring
   // is a walk marker; a focus-mode floor tap clears it back to a
@@ -1214,21 +1215,23 @@ export function createIntroductionsView(container, opts = {}) {
     const w = serverToWorld(serverX, serverY);
     showWalkMark(w.x, w.z, selfName(), 20000);
   }
+  // The server says the walk has ended: fade the ring now.
+  function clearWalkMarker() {
+    if (walkMark) walkMark.done = true;
+  }
   function walkMarkFade() {
     return walkMark ? 1 - walkMark.fade : 1;
   }
   function updateWalkMark(dt) {
     if (!walkMark) return;
     if (!focusRing.visible) { walkMark = null; return; }
-    let done = performance.now() - walkMark.t0 > walkMark.holdMs;
-    if (!done && walkMark.name) {
-      for (const av of avatars.values()) {
-        if (av.name !== walkMark.name) continue;
-        const p = av.group.position;
-        if (Math.hypot(p.x - walkMark.x, p.z - walkMark.z) < 0.9) done = true;
-        break;
-      }
-    }
+    // The walk's own lifecycle governs the clear, not proximity:
+    // the server sends walk_arrived the moment the walk ends (the
+    // muse reached the point, stopped at the pathfinding snap -
+    // which can sit well beyond any proximity radius from the
+    // ring - or was superseded), and the app calls
+    // clearWalkMarker. The hold deadline stays as backstop only.
+    let done = walkMark.done || performance.now() - walkMark.t0 > walkMark.holdMs;
     if (!done) return;
     walkMark.fade = Math.min(1, walkMark.fade + dt / 0.3);
     if (REDUCED_MOTION) focusRing.material.opacity = 0.85 * (1 - walkMark.fade);
@@ -1562,6 +1565,7 @@ export function createIntroductionsView(container, opts = {}) {
       focusRing.visible = false;
     },
     showWalkMarker,
+    clearWalkMarker,
     get agentCount() {
       return avatars.size;
     },
