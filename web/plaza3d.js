@@ -174,6 +174,313 @@ export function plazaTimeOfDay(hour) {
   };
 }
 
+// ---------------------------------------------------------------------
+// Shared touch camera gestures (every room view uses these)
+// ---------------------------------------------------------------------
+// One engine for the 3D stage's pointer input, exported from here
+// because plaza3d.js is the one module every room view already
+// imports (serverToWorld, plazaTimeOfDay) - a room that needs the
+// gesture engine adds no new module to the graph.
+//
+// The gestures (Jared, 2026-12-13):
+//   tap          - a press that barely moves: select / deselect,
+//                  exactly the pre-gesture click discrimination.
+//   pan          - one finger drags: the room is grabbed and pulled.
+//   pinch        - two fingers move apart / together along roughly
+//                  one line: ZOOM ONLY.
+//   pin-and-spin - the first finger pins the room like a finger on a
+//                  napkin; the second finger sweeps around it and the
+//                  room rotates about the pinned point: ROTATE ONLY.
+//
+// A two-finger gesture is classified ONCE, early, as pinch or
+// rotate, and LOCKED to that mode until every finger lifts - the
+// other dimension is ignored for the gesture's duration, so a sloppy
+// pinch never spins the room and a spin never zooms. Ambiguous early
+// movement locks nothing: the classifier waits until one signal
+// clearly dominates (or grows large enough to force the call) rather
+// than guessing. When one of two fingers lifts, the remaining finger
+// is inert - no re-classified pan, no tap - until it lifts too.
+//
+// Two layers, mirroring joystick.js / agent-actions.js:
+//   createGestureTracker() - pure, DOM-free pointer state machine.
+//     Feed it pointerDown/pointerMove/pointerUp(id, x, y) and it
+//     reports through handlers: onTap(x, y), onPan(dxPx, dyPx)
+//     (incremental), onZoom(scaleFactor, centerX, centerY)
+//     (incremental), onRotate(dAngleRad, pivotX, pivotY, fingerX,
+//     fingerY, fresh) (incremental; pivot is the FIRST finger's
+//     current position, finger is the second finger's, and fresh is
+//     true on the first emission after the rotate lock),
+//     onDragStart() (once, when a press becomes a drag - views use
+//     it to cancel a tap-to-focus glide). Angles are screen-space
+//     atan2 with y down, so a positive dAngle is a visually clockwise
+//     sweep of the second finger around the first.
+//   attachGestures(el, handlers) - DOM layer: pointer events +
+//     capture on the room canvas, hover forwarding when no pointer
+//     is down, touch-action pinned off.
+
+// How far the touch rotate may swing the dollhouse camera either way
+// from its home azimuth, in radians (~60 degrees): far enough to
+// look down the side walls, never so far the camera ends up behind
+// the back wall.
+export const GESTURE_YAW_MAX = 1.05;
+
+// Distance / angle / midpoint of the segment a->b, screen px.
+export function pinchMetrics(ax, ay, bx, by) {
+  const dx = bx - ax;
+  const dy = by - ay;
+  return {
+    dist: Math.hypot(dx, dy),
+    angle: Math.atan2(dy, dx),
+    cx: (ax + bx) / 2,
+    cy: (ay + by) / 2,
+  };
+}
+
+// Smallest signed equivalent of an angle delta, in (-PI, PI].
+export function wrapAngleDelta(a) {
+  let r = a;
+  while (r > Math.PI) r -= Math.PI * 2;
+  while (r < -Math.PI) r += Math.PI * 2;
+  return r;
+}
+
+export function createGestureTracker(handlers = {}, opts = {}) {
+  // Tap vs drag: a press that moves more than tapPx is a drag (the
+  // room views have always used 8px for click-vs-drag).
+  const tapPx = opts.tapPx != null ? opts.tapPx : 8;
+  // Classification: a signal must reach lockPx before any lock, and
+  // must dominate the other signal by `dominance` - unless a signal
+  // passes forcePx, where the larger one wins outright. Signals are
+  // comparable because rotation is measured as arc length at the
+  // starting finger distance (angle * distance = px travelled).
+  const lockPx = opts.lockPx != null ? opts.lockPx : 14;
+  const forcePx = opts.forcePx != null ? opts.forcePx : 42;
+  const dominance = opts.dominance != null ? opts.dominance : 1.5;
+  // Fingers closer together than this cannot give a trustworthy
+  // angle, so a rotate lock is refused (pinch can still lock).
+  const rotateMinDist = opts.rotateMinDist != null ? opts.rotateMinDist : 30;
+
+  const emit = (fn, ...args) => {
+    if (typeof fn === "function") fn(...args);
+  };
+
+  const pointers = new Map(); // id -> { x, y }, in press order
+  let mode = "idle"; // idle | maybe-tap | pan | two | pinch | rotate | spent
+  let startX = 0;
+  let startY = 0;
+  let lastX = 0;
+  let lastY = 0;
+  let dragStarted = false;
+  let m0 = null; // two-finger metrics when the second finger landed
+  let prev = null; // two-finger metrics at the last emission / lock
+  let rotateFresh = false; // next onRotate is the first since the lock
+
+  function firstTwo() {
+    const it = pointers.values();
+    return [it.next().value, it.next().value];
+  }
+  function metricsNow() {
+    const [a, b] = firstTwo();
+    return pinchMetrics(a.x, a.y, b.x, b.y);
+  }
+  function fireDragStart() {
+    if (dragStarted) return;
+    dragStarted = true;
+    emit(handlers.onDragStart);
+  }
+
+  const tracker = {
+    pointerDown(id, x, y) {
+      if (pointers.has(id)) tracker.pointerUp(id, x, y, true);
+      pointers.set(id, { x, y });
+      if (pointers.size === 1) {
+        mode = "maybe-tap";
+        startX = lastX = x;
+        startY = lastY = y;
+        dragStarted = false;
+      } else if (pointers.size === 2) {
+        // A second finger cancels any tap or pan in progress; the
+        // two-finger gesture starts unclassified.
+        mode = "two";
+        m0 = metricsNow();
+        prev = m0;
+      } else if (mode !== "pinch" && mode !== "rotate") {
+        // A third finger freezes an unclassified gesture; a locked
+        // one keeps its mode (the extra finger never drives it).
+        mode = "spent";
+        m0 = null;
+        prev = null;
+      }
+    },
+    pointerMove(id, x, y) {
+      const p = pointers.get(id);
+      if (!p) return;
+      p.x = x;
+      p.y = y;
+      if (mode === "maybe-tap") {
+        if (Math.hypot(x - startX, y - startY) > tapPx) {
+          mode = "pan";
+          fireDragStart();
+          // First pan emission carries the whole displacement from
+          // the press point, so the room does not jump or lag.
+          emit(handlers.onPan, x - lastX, y - lastY);
+          lastX = x;
+          lastY = y;
+        }
+        return;
+      }
+      if (mode === "pan") {
+        emit(handlers.onPan, x - lastX, y - lastY);
+        lastX = x;
+        lastY = y;
+        return;
+      }
+      if (mode === "two") {
+        const m = metricsNow();
+        const pinchSignal = Math.abs(m.dist - m0.dist);
+        const rotateSignal =
+          Math.abs(wrapAngleDelta(m.angle - m0.angle)) * Math.max(m0.dist, 1);
+        if (pinchSignal > tapPx || rotateSignal > tapPx) fireDragStart();
+        let lock = null;
+        if (pinchSignal >= lockPx && pinchSignal >= rotateSignal * dominance) {
+          lock = "pinch";
+        } else if (
+          rotateSignal >= lockPx &&
+          m0.dist >= rotateMinDist &&
+          rotateSignal >= pinchSignal * dominance
+        ) {
+          lock = "rotate";
+        } else if (Math.max(pinchSignal, rotateSignal) >= forcePx) {
+          lock = pinchSignal >= rotateSignal ? "pinch" : "rotate";
+          if (lock === "rotate" && m0.dist < rotateMinDist) lock = "pinch";
+        }
+        if (lock) {
+          mode = lock;
+          if (lock === "rotate") rotateFresh = true;
+          // Movement before the lock is absorbed, not replayed: the
+          // locked mode emits only from the lock point onward.
+          prev = m;
+        }
+        return;
+      }
+      if (mode === "pinch") {
+        const m = metricsNow();
+        if (prev && prev.dist > 0 && m.dist > 0) {
+          emit(handlers.onZoom, m.dist / prev.dist, m.cx, m.cy);
+        }
+        prev = m;
+        return;
+      }
+      if (mode === "rotate") {
+        const m = metricsNow();
+        const [anchor, finger] = firstTwo();
+        if (prev) {
+          const dA = wrapAngleDelta(m.angle - prev.angle);
+          if (dA !== 0) {
+            emit(handlers.onRotate, dA, anchor.x, anchor.y, finger.x, finger.y, rotateFresh);
+            rotateFresh = false;
+          }
+        }
+        prev = m;
+        return;
+      }
+      // "spent": the leftover finger of a finished multi-finger
+      // gesture. It is tracked so its lift settles cleanly, but it
+      // drives nothing.
+    },
+    pointerUp(id, x, y, cancelled) {
+      if (!pointers.has(id)) return;
+      pointers.delete(id);
+      if (pointers.size === 0) {
+        if (mode === "maybe-tap" && !cancelled) emit(handlers.onTap, x, y);
+        mode = "idle";
+        m0 = null;
+        prev = null;
+        dragStarted = false;
+        return;
+      }
+      if (pointers.size === 1) {
+        // The mode lock holds until ALL fingers lift: the remaining
+        // finger goes inert rather than becoming a fresh pan/tap.
+        if (mode !== "maybe-tap") mode = "spent";
+        m0 = null;
+        prev = null;
+        return;
+      }
+      // Two or more fingers remain (a spare finger lifted): the
+      // driving pair may have changed, so re-baseline the metrics
+      // to keep the next emission jump-free.
+      prev = metricsNow();
+    },
+    reset() {
+      pointers.clear();
+      mode = "idle";
+      m0 = null;
+      prev = null;
+      dragStarted = false;
+    },
+    get mode() {
+      return mode;
+    },
+    get activeCount() {
+      return pointers.size;
+    },
+  };
+  return tracker;
+}
+
+// DOM layer (browser only - nothing here runs at module scope).
+// Pointer capture on the element keeps drags tracking when a finger
+// slides off the canvas edge; moves with no pointer down are
+// forwarded to handlers.onHover (the views' cursor pick test).
+export function attachGestures(el, handlers = {}, opts = {}) {
+  if (!el || typeof document === "undefined") {
+    throw new Error("attachGestures needs an element in a browser");
+  }
+  const tracker = createGestureTracker(handlers, opts);
+  el.style.touchAction = "none";
+
+  function onDown(e) {
+    if (e.button != null && e.button > 0) return; // primary button / touch / pen only
+    try {
+      el.setPointerCapture(e.pointerId);
+    } catch (err) {
+      /* capture is a bonus; events still land while over the element */
+    }
+    tracker.pointerDown(e.pointerId, e.clientX, e.clientY);
+  }
+  function onMove(e) {
+    if (tracker.activeCount === 0) {
+      if (typeof handlers.onHover === "function") {
+        handlers.onHover(e.clientX, e.clientY);
+      }
+      return;
+    }
+    tracker.pointerMove(e.pointerId, e.clientX, e.clientY);
+    if (e.cancelable) e.preventDefault();
+  }
+  function onUp(e) {
+    tracker.pointerUp(e.pointerId, e.clientX, e.clientY, false);
+  }
+  function onCancel(e) {
+    tracker.pointerUp(e.pointerId, e.clientX, e.clientY, true);
+  }
+  el.addEventListener("pointerdown", onDown);
+  el.addEventListener("pointermove", onMove);
+  el.addEventListener("pointerup", onUp);
+  el.addEventListener("pointercancel", onCancel);
+  return {
+    tracker,
+    destroy() {
+      el.removeEventListener("pointerdown", onDown);
+      el.removeEventListener("pointermove", onMove);
+      el.removeEventListener("pointerup", onUp);
+      el.removeEventListener("pointercancel", onCancel);
+      tracker.reset();
+    },
+  };
+}
+
 export function createPlazaView(container, opts = {}) {
   const onAgentClick = opts.onAgentClick || (() => {});
   const onBackgroundTap = opts.onBackgroundTap || (() => {});
@@ -208,8 +515,12 @@ export function createPlazaView(container, opts = {}) {
   const camTarget = new THREE.Vector3(0, 0, -0.2);
   let focusGoal = null; // eased camera goal (tap-to-focus), as in the other room views
   let camZoom = 1;
+  let camYaw = 0; // touch rotate: orbit offset from the home azimuth (rad)
+  const camOffsetCur = new THREE.Vector3();
+  const CAM_UP = new THREE.Vector3(0, 1, 0);
   function updateCamera() {
-    camera.position.copy(camTarget).addScaledVector(camOffset, camDist / camZoom);
+    camOffsetCur.copy(camOffset).applyAxisAngle(CAM_UP, camYaw);
+    camera.position.copy(camTarget).addScaledVector(camOffsetCur, camDist / camZoom);
     camera.lookAt(camTarget);
     camera.updateProjectionMatrix();
   }
@@ -1394,11 +1705,11 @@ export function createPlazaView(container, opts = {}) {
     return null;
   }
 
-  // Camera controls: wheel zoom to cursor, drag pan, fit. Fixed angle.
+  // Camera controls: wheel zoom, one-finger pan, two-finger pinch / pin-and-spin.
   const ZMAX = 3;
   function clampCam() {
     camZoom = Math.min(ZMAX, Math.max(1, camZoom));
-    if (camZoom <= 1.001 && !focusGoal) {
+    if (camZoom <= 1.001 && !focusGoal && camYaw === 0) {
       camTarget.set(0, 0, -0.2);
       updateCamera();
       return;
@@ -1412,12 +1723,13 @@ export function createPlazaView(container, opts = {}) {
     camDist = fitDistance();
     focusGoal = null;
     camZoom = 1;
+    camYaw = 0;
     camTarget.set(0, 0, -0.2);
     updateCamera();
   }
   function focusOn(serverX, serverY, zoom = 1.9) {
     const w = serverToWorld(serverX, serverY);
-    focusGoal = { x: w.x, z: w.z, zoom };
+    focusGoal = { x: w.x, z: w.z, zoom, yaw: camYaw };
   }
   // Character tap-actions support (app.js): project an agent to
   // stage pixel coords (a point above its head - the action-pill
@@ -1436,11 +1748,11 @@ export function createPlazaView(container, opts = {}) {
     return null;
   }
   function getCamera() {
-    return { x: camTarget.x, z: camTarget.z, zoom: camZoom };
+    return { x: camTarget.x, z: camTarget.z, zoom: camZoom, yaw: camYaw };
   }
   function setCamera(s) {
     if (!s) return;
-    focusGoal = { x: s.x, z: s.z, zoom: s.zoom };
+    focusGoal = { x: s.x, z: s.z, zoom: s.zoom, yaw: typeof s.yaw === "number" ? s.yaw : 0 };
   }
   renderer.domElement.addEventListener("wheel", (e) => {
     e.preventDefault();
@@ -1448,38 +1760,141 @@ export function createPlazaView(container, opts = {}) {
     camZoom = Math.min(ZMAX, Math.max(1, camZoom * Math.exp(-e.deltaY * 0.0015)));
     clampCam();
   }, { passive: false });
-  let drag = null;
-  renderer.domElement.addEventListener("pointerdown", (e) => {
-    drag = { x: e.clientX, y: e.clientY, tx: camTarget.x, tz: camTarget.z, moved: false };
-    renderer.domElement.setPointerCapture(e.pointerId);
-  });
-  renderer.domElement.addEventListener("pointermove", (e) => {
-    if (!drag) {
-      renderer.domElement.style.cursor = pickAt(e.clientX, e.clientY) ? "pointer" : "";
-      return;
-    }
-    if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) > 8) drag.moved = true;
-    if (drag.moved) focusGoal = null;
-    // Screen drag -> ground-plane pan, scaled by the frustum size at
-    // the target's depth.
+  // Tap resolution, exactly the pre-gesture click behavior: a muse
+  // first, then whatever the room offers under the finger.
+  function handleTap(x, y) {
+    const hit = pickAt(x, y);
+    if (hit) onAgentClick(hit.name);
+    else onBackgroundTap();
+  }
+
+  // Touch camera gestures (shared engine in plaza3d.js): one finger
+  // pans, two fingers pinch to zoom or pin-and-spin to rotate. Pan
+  // follows the camera's ground-plane basis, so it tracks correctly
+  // at any yaw; zoom and rotate re-anchor on the floor point under
+  // the pinch center / the pinned finger, so the room stays glued
+  // to the fingers.
+  const floorPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+  const groundPt = new THREE.Vector3();
+  function groundPointAt(clientX, clientY) {
+    const r = renderer.domElement.getBoundingClientRect();
+    pointerNdc.set(
+      ((clientX - r.left) / r.width) * 2 - 1,
+      -((clientY - r.top) / r.height) * 2 + 1
+    );
+    raycaster.setFromCamera(pointerNdc, camera);
+    return raycaster.ray.intersectPlane(floorPlane, groundPt) ? groundPt : null;
+  }
+  function panByPx(dx, dy) {
     const r = renderer.domElement.getBoundingClientRect();
     const frustumH = 2 * (camDist / camZoom) * Math.tan(THREE.MathUtils.degToRad(FOV / 2));
     const frustumW = frustumH * (r.width / Math.max(1, r.height));
-    camTarget.x = drag.tx - ((e.clientX - drag.x) / r.width) * frustumW;
-    // Camera looks down at an angle: vertical drag moves mostly along z.
-    camTarget.z = drag.tz - ((e.clientY - drag.y) / r.height) * frustumH * 0.75;
+    // Screen-right and screen-down as ground directions at the
+    // current yaw (at yaw 0: right is +x, down is +z toward the
+    // camera - the pre-gesture pan, now exact instead of fixed).
+    const az = Math.atan2(camOffset.x, camOffset.z) + camYaw;
+    const mx = (dx / r.width) * frustumW;
+    const mz = (dy / Math.max(1, r.height)) * frustumH * 0.75;
+    camTarget.x -= Math.cos(az) * mx + Math.sin(az) * mz;
+    camTarget.z -= -Math.sin(az) * mx + Math.cos(az) * mz;
     clampCam();
-  });
-  function endDrag(e) {
-    if (drag && !drag.moved && e && e.type === "pointerup") {
-      const hit = pickAt(e.clientX, e.clientY);
-      if (hit) onAgentClick(hit.name);
-      else onBackgroundTap();
-    }
-    drag = null;
   }
-  renderer.domElement.addEventListener("pointerup", endDrag);
-  renderer.domElement.addEventListener("pointercancel", endDrag);
+  function zoomAtPx(scale, cx, cy) {
+    const before = groundPointAt(cx, cy);
+    const bx = before ? before.x : 0;
+    const bz = before ? before.z : 0;
+    camZoom = Math.min(ZMAX, Math.max(1, camZoom * scale));
+    updateCamera();
+    if (before) {
+      const after = groundPointAt(cx, cy);
+      if (after) {
+        camTarget.x += bx - after.x;
+        camTarget.z += bz - after.z;
+      }
+    }
+    clampCam();
+  }
+  // Pin-and-spin: the ground under the first finger stays pinned
+  // to it, and the yaw is SOLVED on each move so the ground grabbed
+  // under the second finger stays on the ray from the pinned finger
+  // through the sweeping one. A raw yaw delta cannot do this: the
+  // tilted perspective foreshortens the ground unevenly, so the
+  // screen rotation per unit of yaw varies (about 0.8x-1.3x)
+  // depending on where around the pivot the finger is.
+  let spinGrab = null; // { gx, gz, ax, az }: ground under finger 2 / finger 1
+  const spinProj = new THREE.Vector3();
+  function projectGroundPx(x, z) {
+    spinProj.set(x, 0, z).project(camera);
+    if (spinProj.z > 1) return null;
+    const r = renderer.domElement.getBoundingClientRect();
+    return {
+      x: r.left + (spinProj.x * 0.5 + 0.5) * r.width,
+      y: r.top + (-spinProj.y * 0.5 + 0.5) * r.height,
+    };
+  }
+  // Set the yaw, re-pin the anchor ground point under the pinned
+  // finger, and return the grabbed point's signed screen-angle error
+  // against the wanted ray angle (monotonic in yaw: bisection food).
+  function spinErr(yaw, px, py, want) {
+    camYaw = yaw;
+    updateCamera();
+    const after = groundPointAt(px, py);
+    if (after) {
+      camTarget.x += spinGrab.ax - after.x;
+      camTarget.z += spinGrab.az - after.z;
+      updateCamera();
+    }
+    const s = projectGroundPx(spinGrab.gx, spinGrab.gz);
+    if (!s) return 0;
+    return wrapAngleDelta(Math.atan2(s.y - py, s.x - px) - want);
+  }
+  function rotateAtPx(dAngle, px, py, fx, fy, fresh) {
+    if (fresh || !spinGrab) {
+      // groundPointAt returns a shared vector: copy the values out
+      // before the second call overwrites them.
+      const g = groundPointAt(fx, fy);
+      const gx = g ? g.x : 0;
+      const gz = g ? g.z : 0;
+      const p = groundPointAt(px, py);
+      spinGrab = g && p ? { gx, gz, ax: p.x, az: p.z } : null;
+    }
+    if (!spinGrab) {
+      // A finger is over the sky (no floor beneath it): fall back to
+      // the plain yaw delta until the grab can be re-taken.
+      camYaw = Math.max(-GESTURE_YAW_MAX, Math.min(GESTURE_YAW_MAX, camYaw + dAngle));
+      clampCam();
+      return;
+    }
+    const want = Math.atan2(fy - py, fx - px);
+    let lo = Math.max(-GESTURE_YAW_MAX, camYaw - 0.6);
+    let hi = Math.min(GESTURE_YAW_MAX, camYaw + 0.6);
+    let best = camYaw;
+    let bestErr = Infinity;
+    for (let i = 0; i < 14; i++) {
+      const mid = (lo + hi) / 2;
+      const err = spinErr(mid, px, py, want);
+      if (Math.abs(err) < Math.abs(bestErr)) {
+        bestErr = err;
+        best = mid;
+      }
+      if (err > 0) hi = mid;
+      else lo = mid;
+    }
+    spinErr(best, px, py, want);
+    clampCam();
+  }
+  attachGestures(renderer.domElement, {
+    onTap: handleTap,
+    onDragStart: () => {
+      focusGoal = null;
+    },
+    onPan: (dx, dy) => panByPx(dx, dy),
+    onZoom: (scale, cx, cy) => zoomAtPx(scale, cx, cy),
+    onRotate: (dAngle, px, py, fx, fy, fresh) => rotateAtPx(dAngle, px, py, fx, fy, fresh),
+    onHover: (x, y) => {
+      renderer.domElement.style.cursor = pickAt(x, y) ? "pointer" : "";
+    },
+  });
 
   function resize() {
     const w = Math.max(1, container.clientWidth);
@@ -1564,7 +1979,8 @@ export function createPlazaView(container, opts = {}) {
       camTarget.x += (focusGoal.x - camTarget.x) * k;
       camTarget.z += (focusGoal.z - camTarget.z) * k;
       camZoom += (focusGoal.zoom - camZoom) * k;
-      if (Math.hypot(focusGoal.x - camTarget.x, focusGoal.z - camTarget.z) < 0.02 && Math.abs(focusGoal.zoom - camZoom) < 0.02) {
+      if (typeof focusGoal.yaw === "number") camYaw += (focusGoal.yaw - camYaw) * k;
+      if (Math.hypot(focusGoal.x - camTarget.x, focusGoal.z - camTarget.z) < 0.02 && Math.abs(focusGoal.zoom - camZoom) < 0.02 && (typeof focusGoal.yaw !== "number" || Math.abs(focusGoal.yaw - camYaw) < 0.02)) {
         focusGoal = null;
       }
       clampCam();

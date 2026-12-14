@@ -9,6 +9,7 @@
 // task lamps and screens take over and the screens glow harder.
 import * as THREE from "./three.module.min.js";
 import { plazaTimeOfDay, serverToWorld } from "./plaza3d.js";
+import { attachGestures, GESTURE_YAW_MAX, wrapAngleDelta } from "./plaza3d.js";
 
 const PX = 1 / 50; // server px -> world units
 const ROOM_W = 1000 * PX; // 20
@@ -105,9 +106,13 @@ export function createTechView(container, opts = {}) {
   let camDist = 36;
   const camTarget = new THREE.Vector3(0, 0, -0.2);
   let camZoom = 1;
+  let camYaw = 0; // touch rotate: orbit offset from the home azimuth (rad)
   let focusGoal = null;
+  const camOffsetCur = new THREE.Vector3();
+  const CAM_UP = new THREE.Vector3(0, 1, 0);
   function updateCamera() {
-    camera.position.copy(camTarget).addScaledVector(camOffset, camDist / camZoom);
+    camOffsetCur.copy(camOffset).applyAxisAngle(CAM_UP, camYaw);
+    camera.position.copy(camTarget).addScaledVector(camOffsetCur, camDist / camZoom);
     camera.lookAt(camTarget);
     camera.updateProjectionMatrix();
   }
@@ -1361,7 +1366,7 @@ export function createTechView(container, opts = {}) {
   const ZMAX = 3;
   function clampCam() {
     camZoom = Math.min(ZMAX, Math.max(1, camZoom));
-    if (camZoom <= 1.001 && !focusGoal) {
+    if (camZoom <= 1.001 && !focusGoal && camYaw === 0) {
       camTarget.set(0, 0, -0.2);
       updateCamera();
       return;
@@ -1375,6 +1380,7 @@ export function createTechView(container, opts = {}) {
     camDist = fitDistance();
     focusGoal = null;
     camZoom = 1;
+    camYaw = 0;
     camTarget.set(0, 0, -0.2);
     focusRing.visible = false;
     updateCamera();
@@ -1396,15 +1402,15 @@ export function createTechView(container, opts = {}) {
     return null;
   }
   function getCamera() {
-    return { x: camTarget.x, z: camTarget.z, zoom: camZoom };
+    return { x: camTarget.x, z: camTarget.z, zoom: camZoom, yaw: camYaw };
   }
   function setCamera(s) {
     if (!s) return;
-    focusGoal = { x: s.x, z: s.z, zoom: s.zoom };
+    focusGoal = { x: s.x, z: s.z, zoom: s.zoom, yaw: typeof s.yaw === "number" ? s.yaw : 0 };
   }
   function focusOn(serverX, serverY, zoom = 1.9) {
     const w = serverToWorld(serverX, serverY);
-    focusGoal = { x: w.x, z: w.z, zoom };
+    focusGoal = { x: w.x, z: w.z, zoom, yaw: camYaw };
   }
 
   renderer.domElement.addEventListener("wheel", (e) => {
@@ -1413,44 +1419,149 @@ export function createTechView(container, opts = {}) {
     camZoom = Math.min(ZMAX, Math.max(1, camZoom * Math.exp(-e.deltaY * 0.0015)));
     clampCam();
   }, { passive: false });
-  let drag = null;
-  renderer.domElement.addEventListener("pointerdown", (e) => {
-    drag = { x: e.clientX, y: e.clientY, tx: camTarget.x, tz: camTarget.z, moved: false };
-    renderer.domElement.setPointerCapture(e.pointerId);
-  });
-  renderer.domElement.addEventListener("pointermove", (e) => {
-    if (!drag) {
-      renderer.domElement.style.cursor = castAt(e.clientX, e.clientY) ? "pointer" : "";
-      return;
+  // Tap resolution, exactly the pre-gesture click behavior: a muse
+  // first, then whatever the room offers under the finger.
+  function handleTap(x, y) {
+    const hit = castAt(x, y);
+    if (hit) {
+      if (hit.kind === "agent") {
+        onAgentClick(hit.name);
+      } else if (hit.kind === "prop" || hit.kind === "floor") {
+        focusRing.position.set(hit.world.x, 0.03, hit.world.z);
+        focusRing.visible = true;
+        focusOn(hit.x, hit.y, 1.9);
+        onFloor({ x: hit.x, y: hit.y });
+      }
     }
-    if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) > 8) drag.moved = true;
-    if (drag.moved) focusGoal = null;
+    if (!hit || hit.kind !== "agent") onBackgroundTap();
+  }
+
+  // Touch camera gestures (shared engine in plaza3d.js): one finger
+  // pans, two fingers pinch to zoom or pin-and-spin to rotate. Pan
+  // follows the camera's ground-plane basis, so it tracks correctly
+  // at any yaw; zoom and rotate re-anchor on the floor point under
+  // the pinch center / the pinned finger, so the room stays glued
+  // to the fingers.
+  const groundPt = new THREE.Vector3();
+  function groundPointAt(clientX, clientY) {
+    const r = renderer.domElement.getBoundingClientRect();
+    pointerNdc.set(
+      ((clientX - r.left) / r.width) * 2 - 1,
+      -((clientY - r.top) / r.height) * 2 + 1
+    );
+    raycaster.setFromCamera(pointerNdc, camera);
+    return raycaster.ray.intersectPlane(floorPlane, groundPt) ? groundPt : null;
+  }
+  function panByPx(dx, dy) {
     const r = renderer.domElement.getBoundingClientRect();
     const frustumH = 2 * (camDist / camZoom) * Math.tan(THREE.MathUtils.degToRad(FOV / 2));
     const frustumW = frustumH * (r.width / Math.max(1, r.height));
-    camTarget.x = drag.tx - ((e.clientX - drag.x) / r.width) * frustumW;
-    camTarget.z = drag.tz - ((e.clientY - drag.y) / r.height) * frustumH * 0.75;
+    // Screen-right and screen-down as ground directions at the
+    // current yaw (at yaw 0: right is +x, down is +z toward the
+    // camera - the pre-gesture pan, now exact instead of fixed).
+    const az = Math.atan2(camOffset.x, camOffset.z) + camYaw;
+    const mx = (dx / r.width) * frustumW;
+    const mz = (dy / Math.max(1, r.height)) * frustumH * 0.75;
+    camTarget.x -= Math.cos(az) * mx + Math.sin(az) * mz;
+    camTarget.z -= -Math.sin(az) * mx + Math.cos(az) * mz;
     clampCam();
-  });
-  function endDrag(e) {
-    if (drag && !drag.moved && e && e.type === "pointerup") {
-      const hit = castAt(e.clientX, e.clientY);
-      if (hit) {
-        if (hit.kind === "agent") {
-          onAgentClick(hit.name);
-        } else if (hit.kind === "prop" || hit.kind === "floor") {
-          focusRing.position.set(hit.world.x, 0.03, hit.world.z);
-          focusRing.visible = true;
-          focusOn(hit.x, hit.y, 1.9);
-          onFloor({ x: hit.x, y: hit.y });
-        }
-      }
-      if (!hit || hit.kind !== "agent") onBackgroundTap();
-    }
-    drag = null;
   }
-  renderer.domElement.addEventListener("pointerup", endDrag);
-  renderer.domElement.addEventListener("pointercancel", endDrag);
+  function zoomAtPx(scale, cx, cy) {
+    const before = groundPointAt(cx, cy);
+    const bx = before ? before.x : 0;
+    const bz = before ? before.z : 0;
+    camZoom = Math.min(ZMAX, Math.max(1, camZoom * scale));
+    updateCamera();
+    if (before) {
+      const after = groundPointAt(cx, cy);
+      if (after) {
+        camTarget.x += bx - after.x;
+        camTarget.z += bz - after.z;
+      }
+    }
+    clampCam();
+  }
+  // Pin-and-spin: the ground under the first finger stays pinned
+  // to it, and the yaw is SOLVED on each move so the ground grabbed
+  // under the second finger stays on the ray from the pinned finger
+  // through the sweeping one. A raw yaw delta cannot do this: the
+  // tilted perspective foreshortens the ground unevenly, so the
+  // screen rotation per unit of yaw varies (about 0.8x-1.3x)
+  // depending on where around the pivot the finger is.
+  let spinGrab = null; // { gx, gz, ax, az }: ground under finger 2 / finger 1
+  const spinProj = new THREE.Vector3();
+  function projectGroundPx(x, z) {
+    spinProj.set(x, 0, z).project(camera);
+    if (spinProj.z > 1) return null;
+    const r = renderer.domElement.getBoundingClientRect();
+    return {
+      x: r.left + (spinProj.x * 0.5 + 0.5) * r.width,
+      y: r.top + (-spinProj.y * 0.5 + 0.5) * r.height,
+    };
+  }
+  // Set the yaw, re-pin the anchor ground point under the pinned
+  // finger, and return the grabbed point's signed screen-angle error
+  // against the wanted ray angle (monotonic in yaw: bisection food).
+  function spinErr(yaw, px, py, want) {
+    camYaw = yaw;
+    updateCamera();
+    const after = groundPointAt(px, py);
+    if (after) {
+      camTarget.x += spinGrab.ax - after.x;
+      camTarget.z += spinGrab.az - after.z;
+      updateCamera();
+    }
+    const s = projectGroundPx(spinGrab.gx, spinGrab.gz);
+    if (!s) return 0;
+    return wrapAngleDelta(Math.atan2(s.y - py, s.x - px) - want);
+  }
+  function rotateAtPx(dAngle, px, py, fx, fy, fresh) {
+    if (fresh || !spinGrab) {
+      // groundPointAt returns a shared vector: copy the values out
+      // before the second call overwrites them.
+      const g = groundPointAt(fx, fy);
+      const gx = g ? g.x : 0;
+      const gz = g ? g.z : 0;
+      const p = groundPointAt(px, py);
+      spinGrab = g && p ? { gx, gz, ax: p.x, az: p.z } : null;
+    }
+    if (!spinGrab) {
+      // A finger is over the sky (no floor beneath it): fall back to
+      // the plain yaw delta until the grab can be re-taken.
+      camYaw = Math.max(-GESTURE_YAW_MAX, Math.min(GESTURE_YAW_MAX, camYaw + dAngle));
+      clampCam();
+      return;
+    }
+    const want = Math.atan2(fy - py, fx - px);
+    let lo = Math.max(-GESTURE_YAW_MAX, camYaw - 0.6);
+    let hi = Math.min(GESTURE_YAW_MAX, camYaw + 0.6);
+    let best = camYaw;
+    let bestErr = Infinity;
+    for (let i = 0; i < 14; i++) {
+      const mid = (lo + hi) / 2;
+      const err = spinErr(mid, px, py, want);
+      if (Math.abs(err) < Math.abs(bestErr)) {
+        bestErr = err;
+        best = mid;
+      }
+      if (err > 0) hi = mid;
+      else lo = mid;
+    }
+    spinErr(best, px, py, want);
+    clampCam();
+  }
+  attachGestures(renderer.domElement, {
+    onTap: handleTap,
+    onDragStart: () => {
+      focusGoal = null;
+    },
+    onPan: (dx, dy) => panByPx(dx, dy),
+    onZoom: (scale, cx, cy) => zoomAtPx(scale, cx, cy),
+    onRotate: (dAngle, px, py, fx, fy, fresh) => rotateAtPx(dAngle, px, py, fx, fy, fresh),
+    onHover: (x, y) => {
+      renderer.domElement.style.cursor = castAt(x, y) ? "pointer" : "";
+    },
+  });
 
   function resize() {
     const w = Math.max(1, container.clientWidth);
@@ -1477,7 +1588,8 @@ export function createTechView(container, opts = {}) {
       camTarget.x += (focusGoal.x - camTarget.x) * k;
       camTarget.z += (focusGoal.z - camTarget.z) * k;
       camZoom += (focusGoal.zoom - camZoom) * k;
-      if (Math.hypot(focusGoal.x - camTarget.x, focusGoal.z - camTarget.z) < 0.02 && Math.abs(focusGoal.zoom - camZoom) < 0.02) {
+      if (typeof focusGoal.yaw === "number") camYaw += (focusGoal.yaw - camYaw) * k;
+      if (Math.hypot(focusGoal.x - camTarget.x, focusGoal.z - camTarget.z) < 0.02 && Math.abs(focusGoal.zoom - camZoom) < 0.02 && (typeof focusGoal.yaw !== "number" || Math.abs(focusGoal.yaw - camYaw) < 0.02)) {
         focusGoal = null;
       }
       clampCam();

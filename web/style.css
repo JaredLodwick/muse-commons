@@ -663,6 +663,16 @@ body.snapshot #stage{height:100vh; border-radius:0}
 /* Overlays the 2D canvas when the plaza is viewed; other rooms keep 2D. */
 #room3d{position:absolute; inset:0; z-index:5}
 #room3d[hidden]{display:none}
+/* Room-stage touch hygiene: a press-and-hold on the room must never
+   start iOS text selection or the long-press callout - it swallows
+   every room gesture (pan especially) and paints the page blue.
+   Scoped to the stage, its overlays and the room header badge only;
+   chat text, board posts and panels elsewhere in the app stay
+   selectable exactly as before. */
+#room3d, #room3d *, #room, #tabs, #room-toolbar, #placebar{
+  -webkit-user-select:none; user-select:none; -webkit-touch-callout:none;
+}
+#room3d, #room3d *{touch-action:none}
 /* Lobby place bar: the contextual action strip raised by tapping a
    portal, the check-in desk, or open floor in the 3D lobby
    (tap-to-focus first, then decide). */
