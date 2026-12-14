@@ -84,6 +84,7 @@ export function createNewYorkView(container, opts = {}) {
   const onBackgroundTap = opts.onBackgroundTap || (() => {});
   const onFloor = opts.onFloor || (() => {});
   const walkTap = opts.walkTap || (() => false);
+  const selfName = opts.selfName || (() => null);
   // opts.theme is accepted for compatibility but deliberately unused:
   // the scene's colors come from the time of day alone.
 
@@ -1059,6 +1060,53 @@ export function createNewYorkView(container, opts = {}) {
   focusRing.visible = false;
   scene.add(focusRing);
 
+  // Walk-target marker (desktop click-to-walk): the focus ring
+  // reused as the destination marker for a walk the viewer started.
+  // A floor tap in walk mode drops it at the clicked spot, and the
+  // app refines it to the server's clamped destination when the
+  // walk_started ack arrives (showWalkMarker in the view API). It
+  // pulses with the ring's normal animation and fades out once the
+  // viewer's own muse arrives; the hold deadline is the backstop
+  // (short for the optimistic click marker, long for the acked one)
+  // so it can never pulse forever. While walkMark is set the ring
+  // is a walk marker; a focus-mode floor tap clears it back to a
+  // plain focus ring.
+  let walkMark = null; // {x, z, name, t0, holdMs, fade}
+  function showWalkMark(wx, wz, name, holdMs) {
+    focusRing.position.set(wx, 0.03, wz);
+    focusRing.visible = true;
+    walkMark = { x: wx, z: wz, name: name || null, t0: performance.now(), holdMs, fade: 0 };
+  }
+  function showWalkMarker(serverX, serverY) {
+    const w = serverToWorld(serverX, serverY);
+    showWalkMark(w.x, w.z, selfName(), 20000);
+  }
+  function walkMarkFade() {
+    return walkMark ? 1 - walkMark.fade : 1;
+  }
+  function updateWalkMark(dt) {
+    if (!walkMark) return;
+    if (!focusRing.visible) { walkMark = null; return; }
+    let done = performance.now() - walkMark.t0 > walkMark.holdMs;
+    if (!done && walkMark.name) {
+      for (const av of avatars.values()) {
+        if (av.name !== walkMark.name) continue;
+        const p = av.group.position;
+        if (Math.hypot(p.x - walkMark.x, p.z - walkMark.z) < 0.9) done = true;
+        break;
+      }
+    }
+    if (!done) return;
+    walkMark.fade = Math.min(1, walkMark.fade + dt / 0.3);
+    if (REDUCED_MOTION) focusRing.material.opacity = 0.85 * (1 - walkMark.fade);
+    if (walkMark.fade >= 1) {
+      focusRing.visible = false;
+      focusRing.material.opacity = 0.85;
+      focusRing.scale.set(1, 1, 1);
+      walkMark = null;
+    }
+  }
+
   const ZMAX = 3;
   function clampCam() {
     camZoom = Math.min(ZMAX, Math.max(1, camZoom));
@@ -1124,12 +1172,19 @@ export function createNewYorkView(container, opts = {}) {
         onAgentClick(hit.name);
       } else if (hit.kind === "floor") {
         // Desktop click-to-walk: in walk mode the app walks the
-        // viewer's muse to this spot instead - no camera glide, no
-        // focus ring (the muse walking there is the feedback).
+        // viewer's muse to this spot instead - no camera glide;
+        // the ring becomes the walk destination marker.
         if (!walkTap()) {
+          walkMark = null;
           focusRing.position.set(hit.world.x, 0.03, hit.world.z);
           focusRing.visible = true;
           focusOn(hit.x, hit.y, 1.9);
+        } else {
+          // Walk mode: still no camera glide, but the click gets
+          // its circle - the ring marks the walk destination (the
+          // app refines it to the clamped destination when the
+          // walk_started ack arrives).
+          showWalkMark(hit.world.x, hit.world.z, selfName(), 2600);
         }
         onFloor({ x: hit.x, y: hit.y });
       }
@@ -1296,6 +1351,7 @@ export function createNewYorkView(container, opts = {}) {
       clampCam();
     }
     updateAvatars(dt);
+    updateWalkMark(dt);
     updateConvoRings();
     timeAcc += dt;
     if (timeAcc >= 1) {
@@ -1307,7 +1363,7 @@ export function createNewYorkView(container, opts = {}) {
       for (const pl of poolLights) pl.intensity = poolBase * fl;
       if (focusRing.visible) {
         const pr = (performance.now() / 1200) % 1;
-        focusRing.material.opacity = 0.45 + 0.4 * (1 - pr);
+        focusRing.material.opacity = (0.45 + 0.4 * (1 - pr)) * walkMarkFade();
         const rs = 1 + pr * 0.35;
         focusRing.scale.set(rs, rs, 1);
       }
@@ -1369,6 +1425,7 @@ export function createNewYorkView(container, opts = {}) {
     clearFocus: () => {
       focusRing.visible = false;
     },
+    showWalkMarker,
     get agentCount() {
       return avatars.size;
     },

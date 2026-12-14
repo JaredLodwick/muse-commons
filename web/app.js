@@ -841,6 +841,13 @@ _ws.onmessage = (ev) => {
     linkedAgent = m.agent || null;
     updateJoystickVisibility(); // unlock the room stick right away
     showLoginSuccess();
+  } else if (m.type === "walk_started") {
+    // Desktop click-to-walk ack: the server's clamped
+    // destination for the walk this viewer just started.
+    // Refine the room's walk-target marker to exactly that
+    // spot; the view clears it when the muse arrives.
+    const v = roomViews[m.room_id];
+    if (v && v.showWalkMarker) v.showWalkMarker(m.x, m.y);
   } else if (m.type === "error") {
     if (m.code === "BAD_LINK_TOKEN") {
       // Stored token rejected (revoked or past its 30-day expiry): drop it
@@ -3374,6 +3381,7 @@ async function ensureRoom3d(roomId) {
       onBackgroundTap: () => handleBackgroundTap(),
       onFloor: (spot) => handleFloorTap(roomId, spot),
       walkTap: () => floorTapModeNow() === "walk",
+      selfName: () => (linkedAgent ? linkedAgent.name : null),
     };
     if (roomId === "plaza") opts.theme = currentTheme();
     // Help's props (desk / kiosk / map) are places, not floor: wiring
@@ -3602,8 +3610,8 @@ function agentSelTick() {
 // agent-actions.js (unit-tested): walk mode = fine pointer AND
 // paired. In walk mode the room views skip their tap-to-focus glide
 // for floor taps (they consult the walkTap predicate in the view
-// opts), so the camera does not move; the muse walking there is the
-// feedback. Everywhere else - touch, and unpaired visitors on any
+// opts), so the camera does not move; the walk destination ring
+// is the feedback. Everywhere else - touch, and unpaired visitors on any
 // device - floor taps keep the original focus behavior, so visitors
 // can still look around.
 //

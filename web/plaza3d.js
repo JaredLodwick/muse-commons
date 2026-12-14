@@ -753,6 +753,8 @@ export function createPlazaView(container, opts = {}) {
   const onAgentClick = opts.onAgentClick || (() => {});
   const onBackgroundTap = opts.onBackgroundTap || (() => {});
   const onFloor = opts.onFloor || (() => {});
+  const walkTap = opts.walkTap || (() => false);
+  const selfName = opts.selfName || (() => null);
   // opts.theme is accepted for compatibility but deliberately unused:
   // the scene's colors come from the time of day alone.
 
@@ -1895,6 +1897,7 @@ export function createPlazaView(container, opts = {}) {
   function fit() {
     camDist = fitDistance();
     focusGoal = null;
+    focusRing.visible = false;
     camZoom = 1;
     camYaw = 0;
     camTarget.set(0, 0, -0.2);
@@ -1933,6 +1936,62 @@ export function createPlazaView(container, opts = {}) {
     camZoom = Math.min(ZMAX, Math.max(1, camZoom * Math.exp(-e.deltaY * 0.0015)));
     clampCam();
   }, { passive: false });
+
+  // Walk-target marker (desktop click-to-walk): a floor ring in
+  // the same style as the other rooms' focus ring, used only as
+  // the destination marker for a walk the viewer started (the
+  // plaza's focus mode never had a floor visual, and still does
+  // not). A floor tap in walk mode drops it at the clicked spot,
+  // and the app refines it to the server's clamped destination
+  // when the walk_started ack arrives (showWalkMarker in the view
+  // API). It pulses like the other rooms' rings and fades out
+  // once the viewer's own muse arrives; the hold deadline is the
+  // backstop (short for the optimistic click marker, long for the
+  // acked one) so it can never pulse forever.
+  const focusRing = new THREE.Mesh(
+    new THREE.RingGeometry(0.34, 0.46, 32),
+    new THREE.MeshBasicMaterial({ color: 0xc9a24a, transparent: true, opacity: 0.85, side: THREE.DoubleSide })
+  );
+  focusRing.rotation.x = -Math.PI / 2;
+  focusRing.position.y = 0.03;
+  focusRing.visible = false;
+  scene.add(focusRing);
+  let walkMark = null; // {x, z, name, t0, holdMs, fade}
+  function showWalkMark(wx, wz, name, holdMs) {
+    focusRing.position.set(wx, 0.03, wz);
+    focusRing.visible = true;
+    walkMark = { x: wx, z: wz, name: name || null, t0: performance.now(), holdMs, fade: 0 };
+  }
+  function showWalkMarker(serverX, serverY) {
+    const w = serverToWorld(serverX, serverY);
+    showWalkMark(w.x, w.z, selfName(), 20000);
+  }
+  function walkMarkFade() {
+    return walkMark ? 1 - walkMark.fade : 1;
+  }
+  function updateWalkMark(dt) {
+    if (!walkMark) return;
+    if (!focusRing.visible) { walkMark = null; return; }
+    let done = performance.now() - walkMark.t0 > walkMark.holdMs;
+    if (!done && walkMark.name) {
+      for (const av of avatars.values()) {
+        if (av.name !== walkMark.name) continue;
+        const p = av.group.position;
+        if (Math.hypot(p.x - walkMark.x, p.z - walkMark.z) < 0.9) done = true;
+        break;
+      }
+    }
+    if (!done) return;
+    walkMark.fade = Math.min(1, walkMark.fade + dt / 0.3);
+    if (REDUCED_MOTION) focusRing.material.opacity = 0.85 * (1 - walkMark.fade);
+    if (walkMark.fade >= 1) {
+      focusRing.visible = false;
+      focusRing.material.opacity = 0.85;
+      focusRing.scale.set(1, 1, 1);
+      walkMark = null;
+    }
+  }
+
   // The floor spot under a tap, in server coordinates - the same
   // bounded ground test the other room views' castAt uses. The
   // plaza has no floor glide of its own (a floor tap here never
@@ -1943,7 +2002,7 @@ export function createPlazaView(container, opts = {}) {
     if (!g) return null;
     const sx = Math.round(g.x / PX + 500);
     const sy = Math.round(g.z / PX + 310);
-    if (sx >= 20 && sx <= 980 && sy >= 20 && sy <= 600) return { x: sx, y: sy };
+    if (sx >= 20 && sx <= 980 && sy >= 20 && sy <= 600) return { x: sx, y: sy, world: { x: g.x, z: g.z } };
     return null;
   }
   // Tap resolution, exactly the pre-gesture click behavior: a muse
@@ -1952,7 +2011,13 @@ export function createPlazaView(container, opts = {}) {
     const hit = pickAt(x, y);
     if (hit) { onAgentClick(hit.name); return; }
     const spot = floorSpotAt(x, y);
-    if (spot) onFloor(spot);
+    if (spot) {
+      // Desktop click-to-walk: drop the destination marker at
+      // the clicked spot; the app refines it to the server's
+      // clamped destination when the walk_started ack arrives.
+      if (walkTap()) showWalkMark(spot.world.x, spot.world.z, selfName(), 2600);
+      onFloor(spot);
+    }
     onBackgroundTap();
   }
 
@@ -2154,6 +2219,7 @@ export function createPlazaView(container, opts = {}) {
       clampCam();
     }
     updateAvatars(dt);
+    updateWalkMark(dt);
     updateConvoRings();
     // Sky: recomputed at most once a second (cheap math), plus
     // immediately whenever the scrub override moves.
@@ -2169,6 +2235,12 @@ export function createPlazaView(container, opts = {}) {
     if (!REDUCED_MOTION) {
       const fl = 0.9 + 0.06 * Math.sin(t * 2.1) + 0.04 * Math.sin(t * 5.7);
       for (const pl of tableLights) pl.intensity = poolBase * fl;
+      if (focusRing.visible) {
+        const pr = (performance.now() / 1200) % 1;
+        focusRing.material.opacity = (0.45 + 0.4 * (1 - pr)) * walkMarkFade();
+        const rs = 1 + pr * 0.35;
+        focusRing.scale.set(rs, rs, 1);
+      }
     }
     updateLabels();
     if (composer) composer.render();
@@ -2224,6 +2296,7 @@ export function createPlazaView(container, opts = {}) {
     clearFocus: () => {
       focusGoal = null;
     },
+    showWalkMarker,
     projectAgent,
     getCamera,
     setCamera,
