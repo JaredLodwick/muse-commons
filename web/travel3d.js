@@ -109,7 +109,7 @@ export function createTravelView(container, opts = {}) {
   // perspective lens from the front, raised, nudged right of center.
   const FOV = 32;
   const camera = new THREE.PerspectiveCamera(FOV, 1, 0.1, 220);
-  const camOffset = new THREE.Vector3(3.4, 20, 14).normalize();
+  const camOffset = new THREE.Vector3(0, 20, 14.41).normalize();
   let camDist = 36; // recomputed by fitDistance() for the room + aspect
   const camTarget = new THREE.Vector3(0, 0, -0.2);
   let camZoom = 1;

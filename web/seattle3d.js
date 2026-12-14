@@ -113,7 +113,7 @@ export function createSeattleView(container, opts = {}) {
   // in perspective like a photo of a real room.
   const FOV = 32;
   const camera = new THREE.PerspectiveCamera(FOV, 1, 0.1, 220);
-  const camOffset = new THREE.Vector3(3.4, 20, 14).normalize();
+  const camOffset = new THREE.Vector3(0, 20, 14.41).normalize();
   let camDist = 36;
   const camTarget = new THREE.Vector3(0, 0, -0.2);
   let camZoom = 1;
