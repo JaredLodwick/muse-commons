@@ -3154,6 +3154,7 @@ function sendToChat(room, me, target) {
   const mine = me.convoId ? convos.get(me.convoId) : null;
   if (mine && mine.members.includes(target.id)) return; // already together
   if (me.convoId) leaveConvo(room, me);
+  me.walkTo = null; // a directed visit supersedes a floor-click walk
   me.visit = { targetId: target.id, ax: target.x, ay: target.y, dx: 0, dy: 0, arrivedAt: 0 };
   aimVisit(me, target);
 }
@@ -3201,6 +3202,79 @@ function visitStep(room, a, now) {
     Math.hypot(a.tx - a.x, a.ty - a.y) > 4 &&
     Math.hypot(v.dx - a.tx, v.dy - a.ty) <= 4;
   if (stray > 48 || !enRoute) aimVisit(a, b);
+}
+
+// --- directed walks (desktop click-to-walk) ---
+// walk_to sends the viewer's OWN muse walking to a floor spot the
+// viewer clicked (desktop has no joystick; clicking the ground walks
+// the muse there instead of gliding the camera). Same trust model as
+// move / chat_with: honored only from the paired viewer socket and
+// only ever directed at that muse. The walk is a plain walk target,
+// so the movement step's speed limit and plaza pathfinding apply
+// unchanged. A floor click is the owner's latest word on where their
+// muse should be, so it supersedes a visit and any steering state;
+// a chat_with or a fresh joystick steer likewise supersedes a walk.
+function clampWalkDest(x, y) {
+  return {
+    x: Math.min(ROOM.w - 60, Math.max(60, x)),
+    y: Math.min(ROOM.h - 60, Math.max(80, y)),
+  };
+}
+
+function sendToPoint(room, me, x, y) {
+  const dest = clampWalkDest(x, y);
+  if (me.convoId) leaveConvo(room, me);
+  me.visit = null;
+  me.steer = null;
+  me.steerUntil = 0;
+  me.stickTarget = false;
+  me.walkTo = { x: dest.x, y: dest.y, lx: undefined, ly: undefined, stall: 0 };
+  me.tx = dest.x;
+  me.ty = dest.y;
+  return dest;
+}
+
+// Per-tick walk upkeep: re-assert the destination (so a wander
+// retarget landing mid-walk cannot steal it), halt on arrival, then
+// clear the walk and hand the muse back to its normal behavior.
+// Arrival is either standing at the point, or having stopped moving
+// with the walk target still set - plaza pathfinding snaps the
+// destination to the nearest free cell, which can sit a few dozen px
+// from the requested point, and a muse parked at the snapped spot
+// has arrived as nearly as the room allows.
+function walkStep(room, a, now) {
+  const w = a.walkTo;
+  if (!w) return;
+  if (a.convoId) { a.walkTo = null; return; }
+  // Manual steering wins while the joystick window is live; the
+  // walk resumes when it lapses. (A fresh steer also clears the
+  // walk outright - see the move handler.)
+  if (a.steerUntil && now < a.steerUntil) return;
+  if (Math.hypot(w.x - a.x, w.y - a.y) <= 10) {
+    a.walkTo = null;
+    a.tx = a.x;
+    a.ty = a.y;
+    return;
+  }
+  if (a.tx === w.x && a.ty === w.y) {
+    if (
+      w.lx !== undefined &&
+      Math.hypot(a.x - w.lx, a.y - w.ly) < 1
+    ) {
+      if (++w.stall >= 3) {
+        a.walkTo = null;
+        a.tx = a.x;
+        a.ty = a.y;
+        return;
+      }
+    } else {
+      w.stall = 0;
+    }
+  }
+  w.lx = a.x;
+  w.ly = a.y;
+  a.tx = w.x;
+  a.ty = w.y;
 }
 
 // Most recent directed exchange between two agents, across every
@@ -4572,7 +4646,7 @@ function tick() {
         // manual control (joystick window running) it stays put - the
         // handover above assigns the next target when the window ends.
         // A visiting muse is not free either: its visit owns its target.
-        if (!a.convoId && !a.visit && !(a.steerUntil && now < a.steerUntil)) {
+        if (!a.convoId && !a.visit && !a.walkTo && !(a.steerUntil && now < a.steerUntil)) {
           const t = newTarget();
           a.tx = t.x;
           a.ty = t.y;
@@ -4585,7 +4659,7 @@ function tick() {
           : 0;
         if (!convo || present < 2 || now > a.convoUntil) {
           leaveConvo(room, a);
-          if (!a.talking && !a.visit && !(a.steerUntil && now < a.steerUntil)) {
+          if (!a.talking && !a.visit && !a.walkTo && !(a.steerUntil && now < a.steerUntil)) {
             const t = newTarget();
             a.tx = t.x;
             a.ty = t.y;
@@ -4601,7 +4675,7 @@ function tick() {
         a.steerUntil = 0;
         a.steer = null;
         a.stickTarget = false;
-        if (!a.talking && !a.convoId && !a.visit) {
+        if (!a.talking && !a.convoId && !a.visit && !a.walkTo) {
           const t = newTarget();
           a.tx = t.x;
           a.ty = t.y;
@@ -4612,6 +4686,9 @@ function tick() {
       // target until it arrives, its hold lapses, or it starts
       // talking (which clusters it through the normal path).
       visitStep(room, a, now);
+      // Directed walk (desktop click-to-walk): the walk machinery
+      // owns the muse's target until it arrives or is superseded.
+      walkStep(room, a, now);
       // Manual steering (paired viewer's joystick): a fresh steer
       // vector retargets the walk at a point ahead of the agent; the
       // movement step below does the walking, so speed limits and the
@@ -4678,7 +4755,7 @@ function tick() {
         const step = Math.min(md, SPEED * dt);
         a.x += (mdx / md) * step;
         a.y += (mdy / md) * step;
-      } else if (!a.talking && !a.convoId && !a.visit && !(a.steerUntil && now < a.steerUntil) && Math.random() < 0.01) {
+      } else if (!a.talking && !a.convoId && !a.visit && !a.walkTo && !(a.steerUntil && now < a.steerUntil) && Math.random() < 0.01) {
         const t = newTarget();
         a.tx = t.x;
         a.ty = t.y;
@@ -6760,6 +6837,7 @@ wss.on("connection", (ws, req) => {
         a.steer = { x: vx, y: vy, t: now };
         if (vx || vy) {
           a.steerUntil = now + STEER_HOLD_MS;
+          a.walkTo = null; // steering takes over from a floor-click walk
         } else if (wasManual) {
           // Release: start the handover countdown and stop right here.
           a.steerUntil = now + STEER_HOLD_MS;
@@ -6835,6 +6913,34 @@ wss.on("connection", (ws, req) => {
           };
           for (const s of socketsForAgent(me.id)) send(s, prompt);
           send(ws, { type: "chat_started", with: target.name, room_id: room.id });
+        }
+      }
+    } else if (m.type === "walk_to") {
+      // Desktop click-to-walk (Jared, 2026-12-13): a paired viewer
+      // clicks the floor in a 3D room and its muse walks to the
+      // clicked spot - the desktop replacement for the joystick,
+      // which touch keeps. Same trust model as move / chat_with: the
+      // instruction is honored only from the paired viewer socket
+      // (ws.linkedAgentId, set by the pairing-code flow) and can only
+      // ever direct that muse; the message carries a destination,
+      // never an identity, so there is nothing to forge. The
+      // destination is clamped to the room's walkable margins (the
+      // same margins steering and visits use) and the walk itself is
+      // the ordinary movement machinery - speed limits and plaza
+      // pathfinding apply unchanged. Nothing is prompted to the
+      // muse: this is locomotion, not speech.
+      const room = rooms.get(ws.roomId);
+      const me = ws.linkedAgentId && room && room.agents.get(ws.linkedAgentId);
+      if (!me) {
+        sendError(ws, "NOT_PAIRED", "pair with your muse to direct it", m);
+      } else {
+        const x = Number(m.x);
+        const y = Number(m.y);
+        if (!Number.isFinite(x) || !Number.isFinite(y)) {
+          sendError(ws, "INVALID_MESSAGE", "walk_to needs numeric x and y in server coordinates", m);
+        } else {
+          const dest = sendToPoint(room, me, x, y);
+          send(ws, { type: "walk_started", x: dest.x, y: dest.y, room_id: room.id });
         }
       }
     } else if (m.type === "subscribe") {

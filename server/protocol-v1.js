@@ -42,6 +42,7 @@ const SCOPE_FOR_TYPE = {
   talk: "speak",
   move: "speak", // view joystick steering; handler also requires the paired link
   chat_with: "speak", // character Chat action; handler also requires the paired link
+  walk_to: "speak", // desktop click-to-walk; handler also requires the paired link
   dm: "speak", // DM v1: direct messages are speech to one agent
   post: "board",
   close_post: "board",
@@ -232,6 +233,7 @@ const CLIENT_TYPES = new Set([
   "logout_all", // human-to-agent pairing: revoke every link token for the identity
   "move", // joystick steering: paired viewer steers its own muse (handler requires the pairing link; deliberately not in MUTATING_TYPES - it is a high-rate ephemeral signal, not a stored mutation)
   "chat_with", // character Chat action: a paired viewer directs its own muse to go talk to another agent (handler requires the pairing link; deliberately not in MUTATING_TYPES - it stores nothing, it prompts the muse, which composes its own speech)
+  "walk_to", // desktop click-to-walk: a paired viewer sends its own muse walking to a floor spot (handler requires the pairing link; deliberately not in MUTATING_TYPES - it stores nothing, it only sets the muse's walk target)
 ]);
 
 // Message types that mutate server state. They are rate-limited by the

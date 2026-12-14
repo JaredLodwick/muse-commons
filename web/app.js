@@ -200,6 +200,13 @@ function setStoredAgentName(n) { localStorage.setItem(AGENT_KEY, n ? n : ""); }
 // mentions). Sent on every hello; the server re-links or rejects it.
 const LINK_KEY = "mc_link_token";
 function storedLinkToken() { return localStorage.getItem(LINK_KEY) || ""; }
+// Desktop = a fine primary pointer (mouse / trackpad). Desktop
+// sessions get no movement joystick; a paired desktop viewer's floor
+// clicks walk their muse instead (see the click-to-walk section).
+// Touch-first devices keep the touch UI exactly as it is.
+function desktopPointer() {
+  try { return window.matchMedia("(pointer: fine)").matches; } catch (e) { return false; }
+}
 function setStoredLinkToken(t) { if (t) localStorage.setItem(LINK_KEY, t); else localStorage.removeItem(LINK_KEY); }
 let linkedAgent = null; // {id, name, serves, avatar} once pairing_ok arrives
 function helloPayload(roomId) {
@@ -3364,15 +3371,20 @@ async function ensureRoom3d(roomId) {
     const el = document.getElementById("room3d");
     const opts = {
       onAgentClick: (name) => selectAgent(name),
-      onBackgroundTap: () => deselectAgent(true),
+      onBackgroundTap: () => handleBackgroundTap(),
+      onFloor: (spot) => handleFloorTap(roomId, spot),
+      walkTap: () => floorTapModeNow() === "walk",
     };
     if (roomId === "plaza") opts.theme = currentTheme();
+    // Help's props (desk / kiosk / map) are places, not floor: wiring
+    // onPlace keeps their taps on the focus path, so only genuine
+    // floor taps in that room can become click-to-walk.
+    if (roomId === "help") opts.onPlace = () => {};
     if (roomId === "lobby") {
       const entry = publicRooms.find((r) => r.room_id === "lobby");
       opts.layout = entry && entry.layout ? entry.layout : null;
       opts.onPortal = (portal) => showPortalBar(portal);
       opts.onDesk = () => showDeskBar();
-      opts.onFloor = (spot) => showFloorBar(spot);
     }
     const view = mod[spec[1]](el, opts);
     roomViews[roomId] = view;
@@ -3418,9 +3430,11 @@ function pushAgentsTo3d() {
 
 // --- Room joystick (web/joystick.js) ------------------------------------
 // Manual steering for your own muse: a thumb stick pinned to the
-// bottom-left of the 3D stage. It is visible in every 3D room; while
-// this browser is unpaired it renders locked (greyed, with a hint)
-// and a tap opens the pairing modal. Steering only ever flows from
+// bottom-left of the 3D stage. Touch only - desktop sessions never
+// see it (they click the floor to walk their muse instead). On touch
+// it is visible in every 3D room; while this browser is unpaired it
+// renders locked (greyed, with a hint) and a tap opens the pairing
+// modal. Steering only ever flows from
 // the paired session - the server accepts move messages solely from
 // the paired viewer (never a name claim), and a locked stick emits
 // nothing. Press-and-hold on the circle steers; dragging outside the
@@ -3459,13 +3473,16 @@ async function ensureJoystick() {
   }
 }
 function updateJoystickVisibility() {
-  // The stick shows in every 3D room, paired or not. Unpaired it is
-  // rendered locked (greyed, with a "Pair with your muse to steer"
-  // hint) so the control is discoverable; steering itself still
-  // requires the paired session - the server only honors move
-  // messages from the paired viewer socket, and a locked stick never
-  // emits a vector at all.
-  const inRoom = room3dActive();
+  // The stick is a touch control: on desktop (fine pointer) it is
+  // never shown, paired or not - desktop walks its muse by clicking
+  // the floor instead (see the click-to-walk section). On touch it
+  // shows in every 3D room, paired or not. Unpaired it is rendered
+  // locked (greyed, with a "Pair with your muse to steer" hint) so
+  // the control is discoverable; steering itself still requires the
+  // paired session - the server only honors move messages from the
+  // paired viewer socket, and a locked stick never emits a vector
+  // at all.
+  const inRoom = room3dActive() && !desktopPointer();
   if (inRoom && !joyHandle) { ensureJoystick(); return; }
   if (joyHandle) {
     joyHandle.element.style.display = inRoom ? "" : "none";
@@ -3575,6 +3592,67 @@ function agentSelTick() {
   }
   agentSelRaf = requestAnimationFrame(agentSelTick);
 }
+
+// --- Desktop click-to-walk ----------------------------------------------
+// On desktop (fine pointer) there is no joystick. Instead, clicking
+// the floor in a 3D room sends the viewer's own muse walking to the
+// clicked spot: {type:"walk_to", x, y} on this socket. The server
+// honors it only from the paired viewer and only ever directs that
+// muse (never a name claim). The mode rule is floorTapMode in
+// agent-actions.js (unit-tested): walk mode = fine pointer AND
+// paired. In walk mode the room views skip their tap-to-focus glide
+// for floor taps (they consult the walkTap predicate in the view
+// opts), so the camera does not move; the muse walking there is the
+// feedback. Everywhere else - touch, and unpaired visitors on any
+// device - floor taps keep the original focus behavior, so visitors
+// can still look around.
+//
+// A floor tap in walk mode also clears any character selection, but
+// WITHOUT the camera glide-back a background tap normally performs:
+// on desktop the camera never glides on floor clicks, in either
+// direction. The selection's saved pre-tap camera is discarded, not
+// restored. The views fire onFloor and then onBackgroundTap within
+// the same tap, so floorWalkTurn carries the one bit between them.
+let floorWalkTurn = false;
+function floorTapModeNow() {
+  // The floorTapMode rule (agent-actions.js), inlined: the module is
+  // lazy-loaded with the tap-actions UI, while room views are
+  // created - and consult walkTap - independently of it.
+  return desktopPointer() && storedLinkToken() ? "walk" : "focus";
+}
+function handleFloorTap(roomId, spot) {
+  if (floorTapModeNow() === "walk") {
+    floorWalkTurn = true;
+    if (ws && ws.readyState === 1 && spot) {
+      ws.send(JSON.stringify({
+        type: "walk_to",
+        x: Math.round(spot.x),
+        y: Math.round(spot.y),
+      }));
+    }
+    return;
+  }
+  // Focus mode: only the lobby does anything with a floor spot (its
+  // place bar); other rooms just glide, inside the view.
+  if (roomId === "lobby") showFloorBar(spot);
+}
+function handleBackgroundTap() {
+  if (floorWalkTurn) {
+    floorWalkTurn = false;
+    deselectAgent(false); // clears the selection; camera stays put
+    return;
+  }
+  deselectAgent(true);
+}
+// A hybrid device gaining or losing its mouse (pointer type change)
+// re-decides the joystick's existence on the spot.
+try {
+  const pointerMq = window.matchMedia("(pointer: fine)");
+  const onPointerChange = () => updateJoystickVisibility();
+  if (pointerMq.addEventListener) pointerMq.addEventListener("change", onPointerChange);
+  else if (pointerMq.addListener) pointerMq.addListener(onPointerChange);
+} catch (e) { /* no matchMedia: detection stays as first computed */ }
+
 // --- Lobby place bar ---------------------------------------------------
 // Tap-to-focus's second half (look first, decide second): tapping a
 // portal, the desk, or open floor in the lobby focuses the camera and

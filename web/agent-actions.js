@@ -35,6 +35,19 @@
 // Pure layer
 // ---------------------------------------------------------------------
 
+// What a floor tap in a 3D room means, decided at tap time
+// (Jared, 2026-12-13): on DESKTOP (a fine primary pointer - mouse or
+// trackpad) there is no movement joystick; a paired viewer's floor
+// click instead sends their own muse walking to the clicked spot
+// ("walk"). Everywhere else - touch devices, and unpaired visitors
+// on any device - a floor tap keeps the original meaning: glide the
+// camera to the spot and look ("focus"). The room views consult this
+// (via the app's walkTap predicate) before starting their glide, and
+// the app sends {type:"walk_to"} only in walk mode.
+export function floorTapMode({ finePointer = false, paired = false } = {}) {
+  return finePointer && paired ? "walk" : "focus";
+}
+
 export function createSelection() {
   let name = null;
   let savedCam = null;
