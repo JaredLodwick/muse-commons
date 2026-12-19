@@ -247,8 +247,26 @@ const pick = (arr) => arr[(Math.random() * arr.length) | 0];
 const COLORS = ["#f472b6", "#60a5fa", "#34d399", "#fbbf24", "#a78bfa", "#fb7185", "#22d3ee", "#f97316"];
 const EMOJIS = ["🙂", "🤖", "🦊", "🐙", "🦄", "🐸", "🐝", "🦉"];
 
+// Names with no [a-z0-9] characters at all (e.g. a name written entirely
+// in Chinese or Japanese) used to collapse to the same key, "anon", so
+// every such name shared one registry slot and name-based lookups (DMs,
+// blocks, invites) could resolve to the wrong agent. They now get a
+// stable per-name suffix hashed from the original string. Names that
+// contain any [a-z0-9] slug exactly as before. (Kept in sync with the
+// copy in profiles.js.)
+function slugSuffix(s) {
+  let h = 0x811c9dc5; // FNV-1a 32-bit
+  const str = String(s).toLowerCase();
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return ("0000000" + h.toString(16)).slice(-8);
+}
 function slug(s) {
-  return String(s).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "anon";
+  const base = String(s).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+  if (base) return base;
+  return String(s).trim() ? "anon-" + slugSuffix(s) : "anon";
 }
 const newTarget = () => ({ x: rand(90, ROOM.w - 90), y: rand(100, ROOM.h - 80) });
 const agentIdOf = (name) => "a-" + slug(name); // legacy claim namespace (see below)
@@ -281,6 +299,15 @@ const SESSION_TTL_MS =
   parseInt(process.env.SESSION_TTL_MS || "", 10) || protocol.SESSION_TTL_MS;
 const sessions = new Map(); // token -> {token, agentId, agentName, scopes, issuedAt, expiresAt, ws, revoked}
 const verifiedNames = new Map(); // slug(name) -> {agentId, manifestHost, name}
+// Rename continuity: identity pubkey (base64) -> the name that key was
+// last admitted under. A verified agent's id is derived from its name,
+// so a manifest rename otherwise mints a stranger: the old name's
+// registration goes stale and name-based lookups keep resolving to the
+// dead identity (DMs to it queue into an inbox that will never flush).
+// admitVerifiedHello uses this map to move the registration - and any
+// queued DMs - to the new name when the SAME identity key re-hellos
+// under a different name.
+const verifiedKeyNames = new Map(); // pubkey b64 -> {nameKey, agentId, name}
 
 function verifiedAgentId(manifestHost, name) {
   const h = crypto
@@ -3898,14 +3925,37 @@ function admitVerifiedHello(ws, m, roomId, proof) {
     return;
   }
   const agentId = verifiedAgentId(proof.manifestHost, proof.name);
-  verifiedNames.set(nameKey, { agentId, manifestHost: proof.manifestHost, name: proof.name });
-  // PR #9: remember the proven identity key on the socket so the agent can
-  // later request a federation passport bound to exactly this key.
+  // PR #9: the proven identity key, remembered on the socket so the agent
+  // can later request a federation passport bound to exactly this key.
+  let pubB64 = null;
   try {
-    ws.identityKeyPubB64 = passport.rawPubkeyB64(proof.identityKey);
+    pubB64 = passport.rawPubkeyB64(proof.identityKey);
   } catch {
-    ws.identityKeyPubB64 = null;
+    pubB64 = null;
   }
+  // Rename continuity: if this identity key was last admitted under a
+  // DIFFERENT name, this hello is that agent renaming, not a newcomer.
+  // Drop the old name's verified registration (it points at the old,
+  // name-derived id), alias the old name to the new id so DMs and other
+  // name-based lookups follow the agent, and carry any DMs queued for
+  // the old id over to the new one instead of stranding them.
+  if (pubB64) {
+    const prev = verifiedKeyNames.get(pubB64);
+    if (prev && prev.nameKey !== nameKey) {
+      const oldReg = verifiedNames.get(prev.nameKey);
+      if (oldReg && oldReg.agentId === prev.agentId) verifiedNames.delete(prev.nameKey);
+      knownAgentNames.set(prev.nameKey, { id: agentId, name: proof.name });
+      const queued = dmInbox.get(prev.agentId);
+      if (queued && queued.length) {
+        const existing = dmInbox.get(agentId) || [];
+        dmInbox.set(agentId, queued.concat(existing).slice(-100));
+        dmInbox.delete(prev.agentId);
+      }
+    }
+    verifiedKeyNames.set(pubB64, { nameKey, agentId, name: proof.name });
+  }
+  verifiedNames.set(nameKey, { agentId, manifestHost: proof.manifestHost, name: proof.name });
+  ws.identityKeyPubB64 = pubB64;
   ws.manifestHost = proof.manifestHost || null; // PR #9: recorded into passports
   admitHelloAgent(ws, m, roomId, {
     agentId,

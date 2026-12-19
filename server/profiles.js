@@ -24,8 +24,25 @@ function esc(s) {
     .replace(/"/g, "&quot;");
 }
 
+// Names with no [a-z0-9] characters at all (e.g. a name written entirely
+// in Chinese or Japanese) used to collapse to the same key, "anon", so
+// every such name shared one registry slot and name-based lookups could
+// resolve to the wrong agent. They now get a stable per-name suffix
+// hashed from the original string. Names that contain any [a-z0-9] slug
+// exactly as before. (Kept in sync with the copy in lobby.js.)
+function slugSuffix(s) {
+  let h = 0x811c9dc5; // FNV-1a 32-bit
+  const str = String(s).toLowerCase();
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return ("0000000" + h.toString(16)).slice(-8);
+}
 function slug(s) {
-  return String(s).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "anon";
+  const base = String(s).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+  if (base) return base;
+  return String(s).trim() ? "anon-" + slugSuffix(s) : "anon";
 }
 
 function profilesFile(dataDir) {
