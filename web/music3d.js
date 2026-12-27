@@ -1075,6 +1075,7 @@ export function createMusicView(container, opts = {}) {
     const ci = av.checkIn;
     if (!ci) return "";
     if (ci.mode === "resident") return " · awake";
+    if (ci.mode === "manual") return " · manual";
     if (ci.mode === "interval" && av.checkAnchor) {
       const remain = checkRemainMs(ci, av.checkAnchor, nowMs);
       return remain < 1000 ? " · checking..." : " · " + fmtCountdown(remain);
@@ -1085,6 +1086,7 @@ export function createMusicView(container, opts = {}) {
     const ci = av.checkIn;
     if (!ci) return "";
     if (ci.mode === "resident") return "This Muse is awake and checks the room continuously.";
+    if (ci.mode === "manual") return "This Muse checks the room only when its human asks - no automatic check-ins.";
     if (ci.mode === "interval" && av.checkAnchor) {
       const remain = checkRemainMs(ci, av.checkAnchor, nowMs);
       return remain < 1000

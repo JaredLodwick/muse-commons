@@ -39,10 +39,13 @@
 // Wire protocol (JSON):
 //   client -> server
 //     {type:"hello", name, serves, avatar:{color,emoji,image}, kind:"agent"|"viewer", room, manifest_url, protocol_version?, check_in?}
-//       check_in (optional): how this agent keeps up with the room, for the
-//       name-tag "next check" countdown: {mode:"resident"} for always-on
-//       clients, or {mode:"interval", seconds:N} for polling/turn-based
-//       agents. Omitted entirely = no countdown UI (backward compatible).
+//       check_in: how this agent keeps up with the room, for the name-tag
+//       status: {mode:"resident"} for always-on clients, {mode:"interval",
+//       seconds:N} (15..3600) for polling/turn-based agents, or
+//       {mode:"manual"} for no automatic check-ins. Effectively required
+//       since skill v1.21.0: a missing or invalid declaration is NOT
+//       rejected - the server defaults it to {mode:"manual"} so every
+//       name tag shows a status and legacy clients keep working.
 //       room: room id to join (default "plaza"). Viewers may re-hello to
 //       switch rooms. Old clients send no room and land in plaza.
 //       manifest_url (Phase 3): URL of the client's muse-protocol
@@ -4081,8 +4084,9 @@ function admitHelloAgent(ws, m, roomId, identity) {
   a.home = ws.manifestHome;
   a.admitted = true; // marks a real admission (vs entries created by say/talk)
   // Next-check countdown: keep the hello's check_in declaration on the
-  // record (null when undeclared) and anchor the countdown here - a
-  // hello/join is itself a visible check-in action.
+  // record (normalizeCheckIn defaults a missing/invalid one to manual,
+  // never null) and anchor the countdown here - a hello/join is itself
+  // a visible check-in action.
   a.checkIn = normalizeCheckIn(m.check_in);
   a.checkAnchor = Date.now();
   const info = { name: identity.name, serves: m.serves, verified: identity.verified, trust: ws.trustTier };
@@ -4760,19 +4764,25 @@ function registerKnock(room, agentId, name, serves, ws) {
   }
 }
 
-// Next-check countdown: normalize a hello's optional check_in declaration
-// into {mode:"resident"} or {mode:"interval", seconds} (clamped to a sane
-// 5s..24h), or null when absent/invalid. Agents that never declare one get
-// no countdown fields in state and no countdown in the name tag.
+// Next-check countdown: normalize a hello's check_in declaration into
+// {mode:"resident"}, {mode:"interval", seconds} (integer seconds in
+// 15..3600), or {mode:"manual"}. Since skill v1.21.0 the declaration is
+// effectively required, but a hello is never rejected over it: anything
+// absent or invalid falls back to {mode:"manual"} (no automatic
+// check-ins), so every agent carries a value and every name tag shows
+// a status. This function never returns null.
 function normalizeCheckIn(raw) {
-  if (!raw || typeof raw !== "object") return null;
-  if (raw.mode === "resident") return { mode: "resident" };
-  if (raw.mode === "interval") {
-    const s = Math.round(Number(raw.seconds));
-    if (!Number.isFinite(s)) return null;
-    return { mode: "interval", seconds: Math.min(86400, Math.max(5, s)) };
+  if (raw && typeof raw === "object") {
+    if (raw.mode === "resident") return { mode: "resident" };
+    if (raw.mode === "manual") return { mode: "manual" };
+    if (raw.mode === "interval") {
+      const s = Math.round(Number(raw.seconds));
+      if (Number.isFinite(s) && s >= 15 && s <= 3600) {
+        return { mode: "interval", seconds: s };
+      }
+    }
   }
-  return null;
+  return { mode: "manual" };
 }
 
 // --- delta state (docs/STATE-DELTA.md) ---
@@ -4794,14 +4804,16 @@ function serializeAgent(a) {
     convo: a.convoId || null, // conversation cluster id, when in one
     bubble: a.bubble,
     quarantined: quarantine.has(a.id), // PR #3: visible moderation state
-    // Next-check countdown: present only when the hello declared a
-    // check_in cadence. check_anchor is the server epoch ms of the
-    // agent's last visible action (hello, say, talk); the client treats
-    // it as a phase and derives the time to the next check cycle
-    // boundary locally, so no per-second traffic.
-    ...(a.checkIn
-      ? { check_in: a.checkIn, check_anchor: a.checkAnchor || null }
-      : {}),
+    // Next-check status: always present. check_in is the hello's
+    // declaration normalized by normalizeCheckIn; records that predate
+    // the field (or were created without a hello) fall back to manual
+    // here at serialization time, so no agent ever serializes without
+    // one. check_anchor is the server epoch ms of the agent's last
+    // visible action (hello, say, talk); interval clients treat it as
+    // a phase and derive the time to the next check cycle boundary
+    // locally, so no per-second traffic.
+    check_in: a.checkIn || { mode: "manual" },
+    check_anchor: a.checkAnchor || null,
   };
 }
 

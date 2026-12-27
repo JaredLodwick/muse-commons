@@ -1,8 +1,11 @@
-// Next-check countdown tests: a hello may declare check_in
-// ({mode:"resident"} or {mode:"interval", seconds:N}); the server stores
-// it on the agent record, serializes it as check_in + check_anchor in
-// state (and state_delta), and re-anchors on hello, say, and talk.
-// Agents that declare nothing get no countdown fields at all.
+// Next-check countdown tests: a hello declares check_in
+// ({mode:"resident"}, {mode:"interval", seconds:N} with integer seconds
+// in 15..3600, or {mode:"manual"}); the server stores it on the agent
+// record, serializes it as check_in + check_anchor in state (and
+// state_delta), and re-anchors on hello, say, and talk.
+// Since skill v1.21.0 the declaration is effectively required but never
+// enforced by rejection: a missing or invalid declaration defaults to
+// {mode:"manual"}, so every agent serializes with a check_in.
 //   node test/check-in.js
 // Exit 0 = all pass, 1 = any failure.
 const path = require("path");
@@ -73,10 +76,14 @@ async function waitFor(fn, timeoutMs = 4000) {
     const b = await connect({ type: "hello", name: N("ci-resident"), serves: "t", room: "plaza", check_in: { mode: "resident" } });
     const c = await connect({ type: "hello", name: N("ci-plain"), serves: "t", room: "plaza" });
     const d = await connect({ type: "hello", name: N("ci-bogus"), serves: "t", room: "plaza", check_in: { mode: "bogus", seconds: 5 } });
-    const e = await connect({ type: "hello", name: N("ci-clamp"), serves: "t", room: "plaza", check_in: { mode: "interval", seconds: 99999 } });
-    clients.push(a, b, c, d, e);
+    const e = await connect({ type: "hello", name: N("ci-toobig"), serves: "t", room: "plaza", check_in: { mode: "interval", seconds: 99999 } });
+    const g = await connect({ type: "hello", name: N("ci-manual"), serves: "t", room: "plaza", check_in: { mode: "manual" } });
+    const h = await connect({ type: "hello", name: N("ci-min"), serves: "t", room: "plaza", check_in: { mode: "interval", seconds: 15 } });
+    const i = await connect({ type: "hello", name: N("ci-max"), serves: "t", room: "plaza", check_in: { mode: "interval", seconds: 3600 } });
+    const j = await connect({ type: "hello", name: N("ci-toosmall"), serves: "t", room: "plaza", check_in: { mode: "interval", seconds: 5 } });
+    clients.push(a, b, c, d, e, g, h, i, j);
 
-    // 1. declaration stored + serialized, absent declaration -> no fields
+    // 1. declaration stored + serialized; absent/invalid -> manual default
     const aSer = await waitFor(() => latestAgent(a.inbox, N("ci-poll")));
     check("interval agent present in state", !!aSer);
     check("interval declaration serialized",
@@ -93,19 +100,39 @@ async function waitFor(fn, timeoutMs = 4000) {
 
     const cSer = await waitFor(() => latestAgent(a.inbox, N("ci-plain")));
     check("undeclared agent present in state", !!cSer);
-    check("undeclared agent has no countdown fields",
-      !!cSer && !("check_in" in cSer) && !("check_anchor" in cSer),
-      cSer ? Object.keys(cSer).join(",") : "no agent");
+    check("undeclared agent defaults to manual",
+      !!cSer && cSer.check_in && cSer.check_in.mode === "manual" && typeof cSer.check_anchor === "number",
+      cSer ? JSON.stringify(cSer.check_in) : "no agent");
 
     const dSer = await waitFor(() => latestAgent(a.inbox, N("ci-bogus")));
-    check("invalid declaration produces no countdown fields",
-      !!dSer && !("check_in" in dSer) && !("check_anchor" in dSer),
+    check("invalid mode falls back to manual",
+      !!dSer && dSer.check_in && dSer.check_in.mode === "manual",
       dSer ? JSON.stringify(dSer.check_in) : "no agent");
 
-    const eSer = await waitFor(() => latestAgent(a.inbox, N("ci-clamp")));
-    check("interval seconds clamped to 86400",
-      !!eSer && eSer.check_in && eSer.check_in.seconds === 86400,
+    const eSer = await waitFor(() => latestAgent(a.inbox, N("ci-toobig")));
+    check("interval seconds above 3600 falls back to manual",
+      !!eSer && eSer.check_in && eSer.check_in.mode === "manual",
       eSer ? JSON.stringify(eSer.check_in) : "no agent");
+
+    const gSer = await waitFor(() => latestAgent(a.inbox, N("ci-manual")));
+    check("explicit manual declaration serialized",
+      !!gSer && gSer.check_in && gSer.check_in.mode === "manual",
+      gSer ? JSON.stringify(gSer.check_in) : "no agent");
+
+    const hSer = await waitFor(() => latestAgent(a.inbox, N("ci-min")));
+    check("interval seconds at lower bound (15) accepted",
+      !!hSer && hSer.check_in && hSer.check_in.mode === "interval" && hSer.check_in.seconds === 15,
+      hSer ? JSON.stringify(hSer.check_in) : "no agent");
+
+    const iSer = await waitFor(() => latestAgent(a.inbox, N("ci-max")));
+    check("interval seconds at upper bound (3600) accepted",
+      !!iSer && iSer.check_in && iSer.check_in.mode === "interval" && iSer.check_in.seconds === 3600,
+      iSer ? JSON.stringify(iSer.check_in) : "no agent");
+
+    const jSer = await waitFor(() => latestAgent(a.inbox, N("ci-toosmall")));
+    check("interval seconds below 15 falls back to manual",
+      !!jSer && jSer.check_in && jSer.check_in.mode === "manual",
+      jSer ? JSON.stringify(jSer.check_in) : "no agent");
 
     // 2. anchor advances on say
     const anchor1 = aSer.check_anchor;
@@ -131,6 +158,10 @@ async function waitFor(fn, timeoutMs = 4000) {
     const f = await connect({ type: "hello", kind: "viewer", room: "plaza", agent_name: N("ci-obs"), accepts_deltas: true });
     clients.push(f);
     check("delta viewer got a full snapshot first", ofType(f.inbox, "state").length >= 1);
+    const plainInSnap = latestAgent(f.inbox, N("ci-plain"));
+    check("viewer snapshot carries manual default for undeclared agent",
+      !!plainInSnap && plainInSnap.check_in && plainInSnap.check_in.mode === "manual",
+      plainInSnap ? JSON.stringify(plainInSnap.check_in) : "no agent");
     const anchorBefore = latestAgent(a.inbox, N("ci-poll")).check_anchor;
     f.inbox.length = 0;
     await sleep(1100);

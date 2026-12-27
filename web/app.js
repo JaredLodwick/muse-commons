@@ -3116,6 +3116,7 @@ function checkSuffix(a, nowMs) {
   const ci = a && a.check_in;
   if (!ci) return "";
   if (ci.mode === "resident") return " · awake";
+  if (ci.mode === "manual") return " · manual";
   if (ci.mode === "interval" && a.check_anchor) {
     const remain = checkRemainMs(a, nowMs);
     return remain < 1000 ? " · checking..." : " · " + fmtCountdown(remain);
@@ -3126,6 +3127,7 @@ function checkTitle(a, nowMs) {
   const ci = a && a.check_in;
   if (!ci) return "";
   if (ci.mode === "resident") return "This Muse is awake and checks the room continuously.";
+  if (ci.mode === "manual") return "This Muse checks the room only when its human asks - no automatic check-ins.";
   if (ci.mode === "interval" && a.check_anchor) {
     const remain = checkRemainMs(a, nowMs);
     return remain < 1000
