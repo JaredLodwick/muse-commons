@@ -2906,21 +2906,21 @@ function replayMissed(ws, room, lastSeq) {
 }
 
 // --- agents (per room) ---
-// --- plaza furniture collision (plaza room only) ---
-// The plaza renders as a 3D restaurant (web/plaza3d.js); its furniture
-// footprints are mirrored here in server coordinates (1000x620) so the
-// movement sim walks AROUND the furniture instead of through it. KEEP
-// IN SYNC with the furniture placement in web/plaza3d.js. The Cafe
-// renders its floor at 25 server px per world unit (4x the floor area
-// of the other rooms), so each piece's footprint here is its world
-// size x 25: service counter + pastry case at the back, booth runs
-// lining both side walls and the back wall, communal table left,
-// olive-tree planter with benches at the center, a dense field of
-// round tables (3x3 left/center, second cluster mid-right, one under
-// the back-wall niche, two-seaters along the front curb), the
-// fireplace lounge (back-right), the reading nook shelves + chairs
-// (front-left), the conservatory planters (front-right), potted
-// palms in the corners.
+// --- furniture collision (plaza + tokyo rooms) ---
+// The plaza renders as a 3D restaurant (web/plaza3d.js) and the Tokyo
+// lounge as a 3D room (web/tokyo3d.js); their furniture footprints are
+// mirrored here in server coordinates (1000x620) so the movement sim
+// walks AROUND the furniture instead of through it. KEEP IN SYNC with
+// the furniture placement in the views. Both rooms render their floor
+// at 25 server px per world unit (4x the floor area of the standard
+// rooms), so each piece's footprint here is its world size x 25.
+// Cafe: service counter + pastry case at the back, booth runs lining
+// both side walls and the back wall, communal table left, olive-tree
+// planter with benches at the center, a dense field of round tables
+// (3x3 left/center, second cluster mid-right, one under the back-wall
+// niche, two-seaters along the front curb), the fireplace lounge
+// (back-right), the reading nook shelves + chairs (front-left), the
+// conservatory planters (front-right), potted palms in the corners.
 const PLAZA_RECTS = [
   [408, 26, 592, 64], // service counter
   [630, 35, 660, 55], // pastry case
@@ -2956,43 +2956,123 @@ const PLAZA_CIRCLES = [
   [420, 595, 10], [580, 595, 10],
   [772, 590, 10], // conservatory palm
 ];
+// Tokyo lounge footprints, mirroring web/tokyo3d.js (also 25 px per
+// world unit): tea-ceremony nook with tokonoma at the back-left, a
+// tatami area with three low tables mid-left, two kotatsu front-left,
+// banquette runs on the left wall and under the back windows, a
+// sakura-tree planter near the center, a field of round tables
+// center-right, the ramen counter along the right wall, a manga
+// reading corner back-right with vending machines, and the koi pond /
+// rock garden front-right. The nav grid over these tables is fully
+// connected (verified when the layout was designed).
+const TOKYO_RECTS = [
+  [8, 0, 143, 33], // tokonoma platform
+  [20, 48, 103, 93], // tea-ceremony table + cushions
+  [186, 28, 194, 108], // nook shoji screen
+  [175, 248, 250, 313], // tatami low table T1 + zabuton
+  [175, 363, 250, 428], // tatami low table T2 + zabuton
+  [333, 308, 408, 373], // original tea table + cushions
+  [310, 479, 375, 486], // shoji screen, tatami front
+  [243, 204, 308, 216], // shoji screen, tatami back
+  [0, 526, 124, 599], // kotatsu 1 + cushions
+  [159, 526, 231, 599], // kotatsu 2 + cushions
+  [0, 120, 55, 230], // left banquette run 1 (bench, tables, chairs)
+  [0, 400, 55, 500], // left banquette run 2 (bench, tables, chairs)
+  [555, 0, 695, 45], // back-wall banquette (bench, tables, chairs)
+  [790, 0, 973, 23], // manga shelves, back wall
+  [978, 70, 1000, 130], // manga shelf, right wall
+  [978, 0, 1000, 60], // vending machines
+  [885, 53, 945, 108], // manga chairs + cushions + side table
+  [885, 99, 945, 106], // manga shoji screen, nook entry
+  [955, 163, 1000, 458], // ramen counter bar (incl. the stone top's overhang)
+  [474, 173, 481, 260], // shoji screen, sakura divider
+  [770, 500, 993, 614], // koi pond + rock garden
+  [245, 571, 755, 615], // front-curb bench row + tables + chairs
+];
+const TOKYO_CIRCLES = [
+  [153, 20, 14], // bonsai stand
+  [445, 313, 8], // noren gateway post
+  [445, 368, 8], // noren gateway post
+  [433, 428, 12], // cherry-blossom vase
+  [141, 563, 10], // andon floor lamp
+  [545, 255, 40], // sakura tree planter + benches
+  [650, 210, 40], // round table 4-top
+  [800, 210, 40], // round table 4-top
+  [650, 330, 40], // round table 4-top
+  [800, 330, 40], // round table 4-top
+  [650, 450, 40], // round table 4-top
+  [800, 450, 40], // round table 4-top
+  [350, 85, 32], // two-top, back lane
+  [663, 518, 32], // two-top, field front
+  [740, 65, 32], // two-top, back nook
+  [938, 188, 15], // ramen stool
+  [938, 223, 15], // ramen stool
+  [938, 258, 15], // ramen stool
+  [938, 293, 15], // ramen stool
+  [938, 328, 15], // ramen stool
+  [938, 363, 15], // ramen stool
+  [938, 398, 15], // ramen stool
+  [938, 433, 15], // ramen stool
+];
+// Rooms with mirrored furniture: the movement sim pathfinds around
+// these tables (spawn snap + A* below); every other room walks
+// straight lines, as before.
+const ROOM_FURNITURE = {
+  plaza: { rects: PLAZA_RECTS, circles: PLAZA_CIRCLES },
+  tokyo: { rects: TOKYO_RECTS, circles: TOKYO_CIRCLES },
+};
 const PLAZA_CLEAR = 30; // obstacle inflation: agent body radius + margin
 const GRID_CELL = 20;
 const GRID_W = Math.ceil(ROOM.w / GRID_CELL);
 const GRID_H = Math.ceil(ROOM.h / GRID_CELL);
-let plazaGridCache = null;
+const roomGridCaches = new Map(); // room id -> Uint8Array nav grid
 
-function plazaPointBlocked(x, y, clear = PLAZA_CLEAR) {
-  for (const [x0, y0, x1, y1] of PLAZA_RECTS) {
+function furniturePointBlocked(f, x, y, clear = PLAZA_CLEAR) {
+  for (const [x0, y0, x1, y1] of f.rects) {
     if (x > x0 - clear && x < x1 + clear && y > y0 - clear && y < y1 + clear) return true;
   }
-  for (const [cx, cy, r] of PLAZA_CIRCLES) {
+  for (const [cx, cy, r] of f.circles) {
     const dx = x - cx, dy = y - cy, rr = r + clear;
     if (dx * dx + dy * dy < rr * rr) return true;
   }
   return false;
 }
 
-function plazaGrid() {
-  if (plazaGridCache) return plazaGridCache;
-  const g = new Uint8Array(GRID_W * GRID_H);
+function plazaPointBlocked(x, y, clear = PLAZA_CLEAR) {
+  return furniturePointBlocked(ROOM_FURNITURE.plaza, x, y, clear);
+}
+
+function roomPointBlocked(roomId, x, y, clear = PLAZA_CLEAR) {
+  const f = ROOM_FURNITURE[roomId];
+  return f ? furniturePointBlocked(f, x, y, clear) : false;
+}
+
+function roomGrid(roomId) {
+  let g = roomGridCaches.get(roomId);
+  if (g) return g;
+  g = new Uint8Array(GRID_W * GRID_H);
   for (let cy = 0; cy < GRID_H; cy++) {
     for (let cx = 0; cx < GRID_W; cx++) {
-      g[cy * GRID_W + cx] = plazaPointBlocked(
+      g[cy * GRID_W + cx] = roomPointBlocked(
+        roomId,
         cx * GRID_CELL + GRID_CELL / 2,
         cy * GRID_CELL + GRID_CELL / 2
       ) ? 1 : 0;
     }
   }
-  plazaGridCache = g;
+  roomGridCaches.set(roomId, g);
   return g;
+}
+
+function plazaGrid() {
+  return roomGrid("plaza");
 }
 
 // The point itself when it is already on open floor; otherwise the
 // closest free grid-cell center (expanding-ring search).
-function plazaSnapFree(x, y) {
-  if (!plazaPointBlocked(x, y)) return { x, y };
-  const g = plazaGrid();
+function roomSnapFree(roomId, x, y) {
+  if (!roomPointBlocked(roomId, x, y)) return { x, y };
+  const g = roomGrid(roomId);
   const ccx = Math.min(GRID_W - 1, Math.max(0, Math.floor(x / GRID_CELL)));
   const ccy = Math.min(GRID_H - 1, Math.max(0, Math.floor(y / GRID_CELL)));
   for (let r = 1; r < Math.max(GRID_W, GRID_H); r++) {
@@ -3013,25 +3093,34 @@ function plazaSnapFree(x, y) {
   return { x, y };
 }
 
-function plazaSegmentBlocked(x0, y0, x1, y1) {
+function plazaSnapFree(x, y) {
+  return roomSnapFree("plaza", x, y);
+}
+
+function roomSegmentBlocked(roomId, x0, y0, x1, y1) {
   const d = Math.hypot(x1 - x0, y1 - y0);
   const steps = Math.max(1, Math.ceil(d / 10));
   for (let i = 1; i < steps; i++) {
     const k = i / steps;
-    if (plazaPointBlocked(x0 + (x1 - x0) * k, y0 + (y1 - y0) * k)) return true;
+    if (roomPointBlocked(roomId, x0 + (x1 - x0) * k, y0 + (y1 - y0) * k)) return true;
   }
   return false;
 }
 
-// A* over the plaza grid plus line-of-sight smoothing. Returns the
-// waypoints to walk and the (possibly snapped) final destination.
-function findPlazaPath(x0, y0, x1, y1) {
-  const start = plazaSnapFree(x0, y0);
-  const dest = plazaSnapFree(x1, y1);
-  if (!plazaSegmentBlocked(start.x, start.y, dest.x, dest.y)) {
+function plazaSegmentBlocked(x0, y0, x1, y1) {
+  return roomSegmentBlocked("plaza", x0, y0, x1, y1);
+}
+
+// A* over the room's furniture grid plus line-of-sight smoothing.
+// Returns the waypoints to walk and the (possibly snapped) final
+// destination.
+function findRoomPath(roomId, x0, y0, x1, y1) {
+  const start = roomSnapFree(roomId, x0, y0);
+  const dest = roomSnapFree(roomId, x1, y1);
+  if (!roomSegmentBlocked(roomId, start.x, start.y, dest.x, dest.y)) {
     return { points: [dest], dest };
   }
-  const g = plazaGrid();
+  const g = roomGrid(roomId);
   const cellOf = (x, y) =>
     Math.min(GRID_H - 1, Math.max(0, Math.floor(y / GRID_CELL))) * GRID_W +
     Math.min(GRID_W - 1, Math.max(0, Math.floor(x / GRID_CELL)));
@@ -3088,13 +3177,17 @@ function findPlazaPath(x0, y0, x1, y1) {
   while (idx < pts.length) {
     let furthest = idx;
     for (let j = pts.length - 1; j > idx; j--) {
-      if (!plazaSegmentBlocked(from.x, from.y, pts[j].x, pts[j].y)) { furthest = j; break; }
+      if (!roomSegmentBlocked(roomId, from.x, from.y, pts[j].x, pts[j].y)) { furthest = j; break; }
     }
     out.push(pts[furthest]);
     from = pts[furthest];
     idx = furthest + 1;
   }
   return { points: out, dest };
+}
+
+function findPlazaPath(x0, y0, x1, y1) {
+  return findRoomPath("plaza", x0, y0, x1, y1);
 }
 
 function ensureAgent(room, id, info = {}) {
@@ -3124,9 +3217,9 @@ function ensureAgent(room, id, info = {}) {
       bubbleUntil: 0,
       lastBeat: Date.now(),
     };
-    if (room.id === "plaza") {
+    if (ROOM_FURNITURE[room.id]) {
       // Never spawn inside the furniture.
-      const s = plazaSnapFree(a.x, a.y);
+      const s = roomSnapFree(room.id, a.x, a.y);
       a.x = s.x;
       a.y = s.y;
     }
@@ -4924,18 +5017,19 @@ function tick() {
           a.stickTarget = false;
         }
       }
-      // Movement. In the plaza, agents follow a path around the
-      // furniture (findPlazaPath); everywhere else they walk straight
-      // at their target, as before. Arrival is measured against the
-      // final destination (the snapped target, in the plaza).
+      // Movement. In rooms with mirrored furniture (the plaza, the
+      // Tokyo lounge), agents follow a path around the furniture
+      // (findRoomPath); everywhere else they walk straight at their
+      // target, as before. Arrival is measured against the final
+      // destination (the snapped target, in a furniture room).
       let mvX = a.tx, mvY = a.ty, finX = a.tx, finY = a.ty;
-      if (room.id === "plaza") {
+      if (ROOM_FURNITURE[room.id]) {
         const key = a.tx + "," + a.ty;
         if (a.pathFor !== key) {
           if (a.tx === a.x && a.ty === a.y) {
             // Halted in place (joystick release or stale steer): the
             // target IS the agent's own position. Do not pathfind it -
-            // plazaSnapFree would move the destination to the nearest
+            // roomSnapFree would move the destination to the nearest
             // free cell center and the muse would drift up to ~30px
             // after "stopping". An empty path with dest = here makes
             // the arrival check below read distance 0.
@@ -4944,7 +5038,7 @@ function tick() {
             a.pathI = 0;
             a.pathFor = key;
           } else {
-            const res = findPlazaPath(a.x, a.y, a.tx, a.ty);
+            const res = findRoomPath(room.id, a.x, a.y, a.tx, a.ty);
             a.pathPts = res.points;
             a.pathDest = res.dest;
             a.pathI = 0;

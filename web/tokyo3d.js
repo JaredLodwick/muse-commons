@@ -1,22 +1,27 @@
 // tokyo3d.js - isometric 3D Tokyo lounge view (room "tokyo").
 // A lounge inside the hotel: tatami-toned floor, shoji-screen
-// dividers, a low tea table, a small ramen-counter bar, paper
-// lantern pendants, and a cherry-blossom branch, all in front of
-// wide windows looking onto a stylized neon skyline at dusk.
-// Fixed dollhouse camera, procedural furniture, little Muse avatar
-// characters - the same construction as plaza3d.js (the Cafe) and
-// lobby3d.js (the Lobby), which this module mirrors on purpose.
-// Server world (1000x620, y-down) maps to floor units: 1 unit = 50px.
+// dividers, low tea tables, a long ramen-counter bar, paper lantern
+// pendants, a sakura tree, a manga reading corner, and a koi pond,
+// all in front of wide windows looking onto a stylized neon skyline
+// at dusk. Fixed dollhouse camera, procedural furniture, little Muse
+// avatar characters - the same construction as plaza3d.js (the Cafe)
+// and lobby3d.js (the Lobby), which this module mirrors on purpose.
+// Server world (1000x620, y-down) maps to floor units at this room's
+// own scale: 1 unit = 25px (PX below, with tokyoToWorld inside
+// createTokyoView) - the same 4x-floor treatment as the Cafe, so the
+// shared serverToWorld mapping stays in force for the other rooms.
+// Furniture footprints are mirrored in TOKYO_RECTS / TOKYO_CIRCLES in
+// server/lobby.js (world size x 25) - keep them in sync.
 import * as THREE from "./three.module.min.js";
-import { serverToWorld, plazaTimeOfDay } from "./plaza3d.js";
+import { plazaTimeOfDay } from "./plaza3d.js";
 import { attachGestures, GESTURE_YAW_MAX, wrapAngleDelta } from "./plaza3d.js";
 import { buildMuseAvatar, animateMuseRig, applyMuseColor, MUSE_PILL_Y, MUSE_ANCHOR_Y } from "./plaza3d.js";
 
-const PX = 1 / 50; // server px -> world units
-const ROOM_W = 1000 * PX; // 20
-const ROOM_H = 620 * PX; // 12.4
-const HX = ROOM_W / 2; // 10
-const HZ = ROOM_H / 2; // 6.2
+const PX = 1 / 25; // server px -> world units (Tokyo's own scale)
+const ROOM_W = 1000 * PX; // 40
+const ROOM_H = 620 * PX; // 24.8
+const HX = ROOM_W / 2; // 20
+const HZ = ROOM_H / 2; // 12.4
 const WALL_H = 4.6;
 const WALL_T = 0.6;
 
@@ -84,6 +89,12 @@ export function createTokyoView(container, opts = {}) {
   const onFloor = opts.onFloor || (() => {});
   const walkTap = opts.walkTap || (() => false);
   const selfName = opts.selfName || (() => null);
+  // Server (x, y-down) -> Tokyo world (x, z) at this room's own
+  // render scale (PX): the room is 4x the floor area of the shared
+  // 50px/unit mapping, which stays in force for every other room view.
+  function tokyoToWorld(x, y) {
+    return { x: (x - 500) * PX, z: (y - 310) * PX };
+  }
   // opts.theme is accepted for compatibility but deliberately unused:
   // the scene's colors come from the time of day alone, like the
   // Cafe and the Lobby.
@@ -132,7 +143,10 @@ export function createTokyoView(container, opts = {}) {
     camera.aspect = aspect;
     const tanV = Math.tan(THREE.MathUtils.degToRad(FOV / 2));
     const tanH = tanV * aspect;
-    return Math.max(23.5 / 2 / tanH, 16.5 / 2 / tanV) * 1.03;
+    // Fit the enlarged room: ~43.5 wide including walls, ~27 of
+    // screen height (the deeper floor's projected span plus the back
+    // wall's height) - the Cafe's framing numbers.
+    return Math.max(43.5 / 2 / tanH, 27 / 2 / tanV) * 1.03;
   }
 
   // Lights: hemisphere + ambient fill, the sun/moon directional from
@@ -147,25 +161,26 @@ export function createTokyoView(container, opts = {}) {
   sun.position.set(-12, 16, 9);
   sun.castShadow = true;
   sun.shadow.mapSize.set(2048, 2048);
-  sun.shadow.camera.left = -14;
-  sun.shadow.camera.right = 14;
-  sun.shadow.camera.top = 12;
-  sun.shadow.camera.bottom = -12;
+  sun.shadow.camera.left = -25;
+  sun.shadow.camera.right = 25;
+  sun.shadow.camera.top = 19;
+  sun.shadow.camera.bottom = -19;
   sun.shadow.camera.near = 2;
-  sun.shadow.camera.far = 50;
+  sun.shadow.camera.far = 70;
   sun.shadow.bias = -0.0004;
   sun.shadow.normalBias = 0.03;
   scene.add(sun);
   scene.add(sun.target);
   const lanternLights = [];
-  for (const [lx, lz] of [[-3.4, 1.2], [7.6, -2.2], [7.6, 1.4], [1.8, 4.2]]) {
-    const pl = new THREE.PointLight(0xffc98a, 12, 13, 1.8);
+  for (const [lx, lz] of [[-16, -9.6], [-9, 1], [1.8, -2.2], [8.8, -1.2],
+    [17.6, -0.4], [-14.4, 10.1], [15.6, -9.4], [0, 10.6]]) {
+    const pl = new THREE.PointLight(0xffc98a, 12, 14, 1.8);
     pl.position.set(lx, 2.9, lz);
     scene.add(pl);
     lanternLights.push(pl);
   }
   const neonLight = new THREE.PointLight(0xff5fa8, 0, 9, 1.8);
-  neonLight.position.set(7.2, 1.6, -0.4);
+  neonLight.position.set(18.2, 1.6, -0.4);
   scene.add(neonLight);
 
   // Gentle bloom, same vendored passes as the Cafe and Lobby views;
@@ -269,7 +284,7 @@ export function createTokyoView(container, opts = {}) {
     }
   });
   floorTex.wrapS = floorTex.wrapT = THREE.RepeatWrapping;
-  floorTex.repeat.set(2, 1);
+  floorTex.repeat.set(4, 2);
   const floor = new THREE.Mesh(
     new THREE.PlaneGeometry(ROOM_W, ROOM_H),
     std(PALETTE.floor, { map: floorTex, roughness: 0.95 })
@@ -313,7 +328,7 @@ export function createTokyoView(container, opts = {}) {
     std(PALETTE.rug, { map: rugTex, roughness: 1 })
   );
   rug.rotation.x = -Math.PI / 2;
-  rug.position.set(-3.4, 0.01, 1.2);
+  rug.position.set(-5.2, 0.01, 1.2);
   rug.receiveShadow = true;
   room.add(rug);
 
@@ -343,7 +358,7 @@ export function createTokyoView(container, opts = {}) {
     }
   });
   plasterTex.wrapS = plasterTex.wrapT = THREE.RepeatWrapping;
-  plasterTex.repeat.set(3, 1);
+  plasterTex.repeat.set(6, 1);
   const wallMat = std(PALETTE.wall, { map: plasterTex, roughness: 0.95 });
   const trimMat = std(PALETTE.trim, { roughness: 0.75 });
   const indigoMat = std(PALETTE.indigo, { roughness: 0.85 });
@@ -407,16 +422,16 @@ export function createTokyoView(container, opts = {}) {
     color: 0x11131f, emissive: 0xffffff, roughness: 1,
     emissiveMap: skylineTexture(53), emissiveIntensity: 0.9,
   });
-  const skyline = new THREE.Mesh(new THREE.PlaneGeometry(23, 6.4), skylineMat);
+  const skyline = new THREE.Mesh(new THREE.PlaneGeometry(46, 6.4), skylineMat);
   skyline.position.set(0, 2.6, -HZ - 1.15);
   room.add(skyline);
 
   // Back wall segments around the windows: sill strip, header strip,
   // and the pillars between openings. Window openings run y 1.0 to
-  // 3.6, centered at x -6, 0, 6, each 4.4 wide.
+  // 3.6, centered at x -16, -8, 0, 8, 16, each 4.4 wide.
   room.add(box(ROOM_W + 2 * WALL_T, 1.0, WALL_T, wallMat, 0, 0.5, -HZ - WALL_T / 2));
   room.add(box(ROOM_W + 2 * WALL_T, WALL_H - 3.6, WALL_T, wallMat, 0, (WALL_H + 3.6) / 2, -HZ - WALL_T / 2));
-  for (const [px, pw] of [[-9.4, 2.4], [-3.0, 1.6], [3.0, 1.6], [9.4, 2.4]]) {
+  for (const [px, pw] of [[-19.1, 1.8], [-12, 3.6], [-4, 3.6], [4, 3.6], [12, 3.6], [19.1, 1.8]]) {
     room.add(box(pw, 2.6, WALL_T, wallMat, px, 2.3, -HZ - WALL_T / 2));
   }
   // Side walls, front curb, cap trim and baseboards.
@@ -436,7 +451,7 @@ export function createTokyoView(container, opts = {}) {
   const glassMat = new THREE.MeshStandardMaterial({
     color: 0xdcecff, transparent: true, opacity: 0.1, roughness: 0.08,
   });
-  for (const wx of [-6, 0, 6]) {
+  for (const wx of [-16, -8, 0, 8, 16]) {
     const g = new THREE.Group();
     g.add(box(4.6, 0.14, 0.14, trimMat, 0, 1.0, 0));
     g.add(box(4.6, 0.14, 0.14, trimMat, 0, 3.6, 0));
@@ -460,7 +475,7 @@ export function createTokyoView(container, opts = {}) {
   const neonCyanMat = new THREE.MeshStandardMaterial({
     color: 0x53e6e0, emissive: 0x53e6e0, emissiveIntensity: 0.6, roughness: 0.5,
   });
-  const headerStrip = box(13.4, 0.05, 0.05, neonMagentaMat, 0, 3.78, -HZ + 0.14, false);
+  const headerStrip = box(37, 0.05, 0.05, neonMagentaMat, 0, 3.78, -HZ + 0.14, false);
   room.add(headerStrip);
 
   // --- Shoji screens ---------------------------------------------------
@@ -494,18 +509,27 @@ export function createTokyoView(container, opts = {}) {
     g.add(box(0.34, 0.07, 0.3, trimMat, w / 2 - 0.2, 0.035, 0, false));
     return g;
   }
-  const screenA = shojiScreen(3.6, 2.5);
-  screenA.position.set(1.6, 0, -2.9);
-  screenA.rotation.y = 0.12;
-  room.add(screenA);
-  const screenB = shojiScreen(3.0, 2.5);
-  screenB.position.set(4.9, 0, 3.4);
-  screenB.rotation.y = Math.PI / 2 - 0.18;
-  room.add(screenB);
-  const screenC = shojiScreen(2.6, 2.5);
-  screenC.position.set(-8.1, 0, -3.4);
-  screenC.rotation.y = 0.55;
-  room.add(screenC);
+  // Five screens divide the enlarged room into its sections: the
+  // tea-ceremony nook, the tatami area's back and front edges, the
+  // sakura planter's west side, and the manga nook's entry.
+  const screenNook = shojiScreen(3.2, 2.5);
+  screenNook.position.set(-12.4, 0, -9.7);
+  screenNook.rotation.y = Math.PI / 2;
+  room.add(screenNook);
+  const screenSakura = shojiScreen(3.5, 2.5);
+  screenSakura.position.set(-0.9, 0, -3.75);
+  screenSakura.rotation.y = Math.PI / 2;
+  room.add(screenSakura);
+  const screenTatamiBack = shojiScreen(2.6, 2.5);
+  screenTatamiBack.position.set(-9.0, 0, -4.0);
+  screenTatamiBack.rotation.y = 0.15;
+  room.add(screenTatamiBack);
+  const screenTatamiFront = shojiScreen(2.6, 2.5);
+  screenTatamiFront.position.set(-6.3, 0, 6.9);
+  room.add(screenTatamiFront);
+  const screenManga = shojiScreen(2.4, 2.5);
+  screenManga.position.set(16.6, 0, -8.3);
+  room.add(screenManga);
 
   // --- Low tea table with floor cushions -------------------------------
   const woodTex = makeCanvas(256, 256, (c, w, h) => {
@@ -583,15 +607,15 @@ export function createTokyoView(container, opts = {}) {
       b.position.set(bx, by, 0.12);
       tea.add(b);
     }
-    tea.position.set(-3.4, 0, 1.2);
+    tea.position.set(-5.2, 0, 1.2);
     room.add(tea);
-    floorCushion(-4.9, 1.2, cushionMats[0], 0.1);
-    floorCushion(-1.9, 1.2, cushionMats[1], -0.08);
-    floorCushion(-3.4, -0.15, cushionMats[2], 0.05);
-    floorCushion(-3.4, 2.55, cushionMats[0], -0.12);
-    // Two spare cushions stacked by the rug corner.
-    floorCushion(-6.3, 3.1, cushionMats[1], 0.4);
-    const spare = box(0.78, 0.15, 0.78, cushionMats[2], -6.3, 0.28, 3.1);
+    floorCushion(-5.75, 0.32, cushionMats[0], 0.1);
+    floorCushion(-4.65, 0.32, cushionMats[1], -0.08);
+    floorCushion(-5.75, 2.12, cushionMats[2], 0.05);
+    floorCushion(-4.65, 2.12, cushionMats[0], -0.12);
+    // Two spare cushions stacked by the tatami mat's south-west.
+    floorCushion(-7.6, 3.3, cushionMats[1], 0.4);
+    const spare = box(0.78, 0.15, 0.78, cushionMats[2], -7.6, 0.28, 3.3);
     spare.rotation.y = 0.25;
     room.add(spare);
   }
@@ -602,14 +626,14 @@ export function createTokyoView(container, opts = {}) {
   // under the counter lip - the second sparing neon accent.
   {
     const bar = new THREE.Group();
-    bar.add(box(1.05, 1.02, 5.6, darkWoodMat, 0, 0.51, 0));
-    bar.add(box(1.35, 0.09, 5.9, std(0x2e2a26, { roughness: 0.3 }), 0, 1.06, 0));
-    bar.add(box(1.1, 0.07, 5.65, trimMat, 0, 0.04, 0, false));
-    const strip = box(0.04, 0.04, 5.5, neonCyanMat, -0.62, 0.94, 0, false);
+    bar.add(box(1.05, 1.02, 11.4, darkWoodMat, 0, 0.51, 0));
+    bar.add(box(1.35, 0.09, 11.7, std(0x2e2a26, { roughness: 0.3 }), 0, 1.06, 0));
+    bar.add(box(1.1, 0.07, 11.45, trimMat, 0, 0.04, 0, false));
+    const strip = box(0.04, 0.04, 11.3, neonCyanMat, -0.62, 0.94, 0, false);
     bar.add(strip);
     // Bowls and chopstick rests along the top.
-    for (let i = 0; i < 4; i++) {
-      const bz = -2.1 + i * 1.4;
+    for (let i = 0; i < 8; i++) {
+      const bz = -4.9 + i * 1.4;
       bar.add(cyl(0.17, 0.09, 0.11, ceramicMat, -0.18, 1.16, bz, 14));
       const soup = new THREE.Mesh(new THREE.CircleGeometry(0.145, 14), std(0xd9a05e, { roughness: 0.5 }));
       soup.rotation.x = -Math.PI / 2;
@@ -621,28 +645,28 @@ export function createTokyoView(container, opts = {}) {
       bar.add(cyl(0.05, 0.04, 0.12, ceramicMat, 0.3, 1.17, bz - 0.3, 10));
     }
     // Back shelf with stacked bowls and jars, against the wall.
-    bar.add(box(0.4, 0.06, 4.6, trimMat, 0.42, 1.85, 0, false));
-    bar.add(box(0.4, 0.06, 4.6, trimMat, 0.42, 2.45, 0, false));
+    bar.add(box(0.4, 0.06, 10.4, trimMat, 0.42, 1.85, 0, false));
+    bar.add(box(0.4, 0.06, 10.4, trimMat, 0.42, 2.45, 0, false));
     const jarMats = [ceramicMat, std(0x8a9a7a), std(0xb4653f), indigoMat];
     for (let s = 0; s < 2; s++) {
-      for (let j = 0; j < 5; j++) {
+      for (let j = 0; j < 9; j++) {
         if (s === 0) {
-          bar.add(cyl(0.11, 0.07, 0.08, jarMats[j % 4], 0.42, 1.92 + s * 0.6, -1.8 + j * 0.9, 10));
+          bar.add(cyl(0.11, 0.07, 0.08, jarMats[j % 4], 0.42, 1.92 + s * 0.6, -4.6 + j * 1.15, 10));
         } else {
-          bar.add(cyl(0.08, 0.08, 0.2, jarMats[(j + 1) % 4], 0.42, 1.98 + s * 0.6, -1.8 + j * 0.9, 10));
+          bar.add(cyl(0.08, 0.08, 0.2, jarMats[(j + 1) % 4], 0.42, 1.98 + s * 0.6, -4.6 + j * 1.15, 10));
         }
       }
     }
-    bar.position.set(8.9, 0, -0.4);
+    bar.position.set(18.9, 0, 0);
     room.add(bar);
     // Round stools in front of the counter.
-    for (let i = 0; i < 4; i++) {
-      const sz = -2.5 + i * 1.4;
+    for (let i = 0; i < 8; i++) {
+      const sz = -4.9 + i * 1.4;
       const stool = new THREE.Group();
       stool.add(cyl(0.26, 0.26, 0.09, std(PALETTE.cherryDeep, { roughness: 0.9 }), 0, 0.62, 0, 16));
       stool.add(cyl(0.05, 0.05, 0.58, trimMat, 0, 0.31, 0, 10));
       stool.add(cyl(0.2, 0.24, 0.05, trimMat, 0, 0.03, 0, 12));
-      stool.position.set(7.55, 0, sz);
+      stool.position.set(17.52, 0, sz);
       room.add(stool);
     }
     // Noren curtain over the back-wall end of the counter zone: two
@@ -659,22 +683,23 @@ export function createTokyoView(container, opts = {}) {
     const norenMat = std(0xffffff, { map: norenTex, roughness: 1, side: THREE.DoubleSide });
     const rod = cyl(0.03, 0.03, 3.4, trimMat, 0, 0, 0, 8);
     rod.rotation.x = Math.PI / 2;
-    rod.position.set(9.55, 3.3, -0.4);
+    rod.position.set(19.55, 3.3, -0.4);
     room.add(rod);
     for (const off of [-0.82, 0.82]) {
       const panel = new THREE.Mesh(new THREE.PlaneGeometry(1.55, 1.15), norenMat);
       panel.rotation.y = -Math.PI / 2;
-      panel.position.set(9.55, 2.72, -0.4 + off);
+      panel.position.set(19.55, 2.72, -0.4 + off);
       panel.castShadow = true;
       room.add(panel);
     }
   }
 
   // --- Paper lantern pendants -------------------------------------------
-  // Squashed paper spheres on thin cords: one over the tea table,
-  // two over the ramen counter, one over the front seating. Their
-  // emissive paper is driven by applySceneTime, and each carries one
-  // of the warm point pools in lanternLights.
+  // Squashed paper spheres on thin cords, spread over every section:
+  // the tea nook, the tatami tables, the sakura tree, the table
+  // field, the ramen counter, the kotatsu corner, the manga nook and
+  // the front row. Their emissive paper is driven by applySceneTime,
+  // and the warm point pools in lanternLights sit under a subset.
   const lanternMat = new THREE.MeshStandardMaterial({
     color: 0xfff3da, emissive: 0xffbe78, emissiveIntensity: 1.0, roughness: 0.9,
   });
@@ -703,10 +728,569 @@ export function createTokyoView(container, opts = {}) {
     g.position.set(x, 0, z);
     room.add(g);
   }
-  lantern(-3.4, 1.2, 1.15);
-  lantern(7.6, -2.2, 0.9);
-  lantern(7.6, 1.4, 0.9);
-  lantern(1.8, 4.2, 1.0);
+  lantern(-16, -9.6, 1.0);
+  lantern(-11.5, -1.2, 1.0);
+  lantern(-11.5, 3.4, 1.0);
+  lantern(-5.2, 1.2, 1.15);
+  lantern(1.8, -2.2, 1.3);
+  lantern(6, -4, 0.95);
+  lantern(12, 0.8, 0.95);
+  lantern(6.5, 8.3, 0.85);
+  lantern(17.9, -2.8, 0.9);
+  lantern(17.9, 2.8, 0.9);
+  lantern(-14.4, 10.1, 1.0);
+  lantern(15.6, -9.4, 0.9);
+  lantern(0, 11, 0.95);
+  lantern(-6, -9, 0.85);
+  lantern(9.6, -9.8, 0.85);
+
+  // --- Shared furniture builders for the enlarged room ------------------
+  // A simple wooden chair: seat, back, two side-panel legs. Local
+  // -z is behind the sitter, so rotY 0 faces +z (toward a table
+  // placed at +z from the chair).
+  function chair(x, z, rotY, mat = darkWoodMat) {
+    const g = new THREE.Group();
+    g.add(box(0.52, 0.06, 0.5, mat, 0, 0.45, 0));
+    g.add(box(0.52, 0.62, 0.06, mat, 0, 0.79, -0.22));
+    g.add(box(0.06, 0.45, 0.44, mat, -0.21, 0.22, 0, false));
+    g.add(box(0.06, 0.45, 0.44, mat, 0.21, 0.22, 0, false));
+    g.position.set(x, 0, z);
+    g.rotation.y = rotY;
+    room.add(g);
+    return g;
+  }
+  // Round cafe table with four chairs (the field's 4-tops).
+  function roundTable(x, z) {
+    const g = new THREE.Group();
+    g.add(cyl(0.58, 0.58, 0.07, darkWoodMat, 0, 0.73, 0, 20));
+    g.add(cyl(0.07, 0.07, 0.7, trimMat, 0, 0.36, 0, 10));
+    g.add(cyl(0.34, 0.38, 0.05, trimMat, 0, 0.03, 0, 14));
+    g.add(cyl(0.05, 0.04, 0.07, ceramicMat, 0.18, 0.8, 0.1, 10));
+    g.position.set(x, 0, z);
+    room.add(g);
+    chair(x, z - 0.95, 0);
+    chair(x, z + 0.95, Math.PI);
+    chair(x - 0.95, z, Math.PI / 2);
+    chair(x + 0.95, z, -Math.PI / 2);
+  }
+  // Small round two-top with a pair of chairs on the z sides.
+  function twoTop(x, z) {
+    const g = new THREE.Group();
+    g.add(cyl(0.44, 0.44, 0.06, darkWoodMat, 0, 0.73, 0, 18));
+    g.add(cyl(0.06, 0.06, 0.7, trimMat, 0, 0.36, 0, 10));
+    g.add(cyl(0.26, 0.3, 0.05, trimMat, 0, 0.03, 0, 12));
+    g.add(cyl(0.05, 0.04, 0.07, ceramicMat, -0.12, 0.8, -0.08, 10));
+    g.position.set(x, 0, z);
+    room.add(g);
+    chair(x, z - 0.8, 0);
+    chair(x, z + 0.8, Math.PI);
+  }
+  // Plain low table for the tatami area (the original tea table
+  // above is the dressed one): top, shelf, legs, a book stack.
+  function lowTable(x, z, seedOff) {
+    const g = new THREE.Group();
+    g.add(box(2.2, 0.09, 1.2, darkWoodMat, 0, 0.36, 0));
+    g.add(box(1.9, 0.05, 0.95, darkWoodMat, 0, 0.12, 0, false));
+    for (const [lx, lz] of [[-0.95, -0.45], [0.95, -0.45], [-0.95, 0.45], [0.95, 0.45]]) {
+      g.add(box(0.14, 0.32, 0.14, trimMat, lx, 0.16, lz));
+    }
+    g.add(box(0.42, 0.05, 0.3, std(0xb4653f, { roughness: 0.85 }), -0.5 + seedOff, 0.43, 0.1, false));
+    g.add(box(0.36, 0.04, 0.26, indigoMat, -0.48 + seedOff, 0.475, 0.1, false));
+    g.add(cyl(0.06, 0.05, 0.16, ceramicMat, 0.55 - seedOff, 0.48, -0.15, 10));
+    g.position.set(x, 0, z);
+    room.add(g);
+    floorCushion(x - 0.55, z - 0.88, cushionMats[0], 0.06);
+    floorCushion(x + 0.55, z - 0.88, cushionMats[1], -0.05);
+    floorCushion(x - 0.55, z + 0.88, cushionMats[2], -0.04);
+    floorCushion(x + 0.55, z + 0.88, cushionMats[0], 0.08);
+  }
+
+  // --- Tatami area: a defined mat field with two more low tables --------
+  {
+    const matBorder = new THREE.Mesh(new THREE.PlaneGeometry(12.3, 10.2), indigoMat);
+    matBorder.rotation.x = -Math.PI / 2;
+    matBorder.position.set(-8.55, 0.006, 1.5);
+    matBorder.receiveShadow = true;
+    room.add(matBorder);
+    const mat = new THREE.Mesh(new THREE.PlaneGeometry(11.9, 9.8), std(0xd6c08f, { roughness: 1 }));
+    mat.rotation.x = -Math.PI / 2;
+    mat.position.set(-8.55, 0.012, 1.5);
+    mat.receiveShadow = true;
+    room.add(mat);
+    lowTable(-11.5, -1.2, 0);
+    lowTable(-11.5, 3.4, 0.2);
+  }
+
+  // --- Noren gateway into the tatami area -------------------------------
+  // Two posts and a rod at the mat's east edge; the indigo panels
+  // hang high enough to walk under, so only the posts are furniture.
+  {
+    const gateNorenTex = makeCanvas(256, 256, (c, w, h) => {
+      c.fillStyle = "#2b3566";
+      c.fillRect(0, 0, w, h);
+      c.strokeStyle = "rgba(246,239,224,.85)";
+      c.lineWidth = 9;
+      c.beginPath(); c.arc(w / 2, h * 0.42, 42, 0, 7); c.stroke();
+      c.fillStyle = "rgba(246,239,224,.85)";
+      c.beginPath(); c.arc(w / 2, h * 0.42, 10, 0, 7); c.fill();
+    });
+    const gateNorenMat = std(0xffffff, { map: gateNorenTex, roughness: 1, side: THREE.DoubleSide });
+    for (const pz of [0.1, 2.3]) {
+      room.add(cyl(0.055, 0.065, 2.6, trimMat, -2.2, 1.3, pz, 10));
+      room.add(cyl(0.16, 0.19, 0.06, trimMat, -2.2, 0.03, pz, 12));
+    }
+    const rodG = cyl(0.03, 0.03, 2.5, trimMat, 0, 0, 0, 8);
+    rodG.rotation.x = Math.PI / 2;
+    rodG.position.set(-2.2, 2.55, 1.2);
+    room.add(rodG);
+    for (const pz of [0.62, 1.78]) {
+      const panel = new THREE.Mesh(new THREE.PlaneGeometry(1.05, 1.25), gateNorenMat);
+      panel.rotation.y = Math.PI / 2;
+      panel.position.set(-2.2, 1.9, pz);
+      panel.castShadow = true;
+      room.add(panel);
+    }
+  }
+
+  // --- Tea-ceremony nook: tokonoma alcove + ceremony table --------------
+  {
+    const nook = new THREE.Group();
+    // Raised platform against the back wall, a hanging scroll above
+    // it (motif only - arcs and a cherry disc, no lettering), and an
+    // ikebana arrangement at the platform's east end.
+    nook.add(box(5.4, 0.16, 1.3, darkWoodMat, -17, 0.08, -11.75));
+    const scrollTex = makeCanvas(192, 320, (c, w, h) => {
+      c.fillStyle = "#f6efe0";
+      c.fillRect(0, 0, w, h);
+      c.strokeStyle = "rgba(43,53,102,.75)";
+      c.lineWidth = 6;
+      c.beginPath(); c.arc(w * 0.5, h * 0.62, 52, Math.PI * 1.05, Math.PI * 1.8); c.stroke();
+      c.beginPath(); c.arc(w * 0.5, h * 0.7, 66, Math.PI * 1.1, Math.PI * 1.75); c.stroke();
+      c.fillStyle = "#df7f9f";
+      c.beginPath(); c.arc(w * 0.6, h * 0.28, 24, 0, 7); c.fill();
+    });
+    const scroll = new THREE.Mesh(new THREE.PlaneGeometry(0.95, 1.6), std(0xffffff, { map: scrollTex, roughness: 0.95 }));
+    scroll.position.set(-17.6, 2.25, -HZ + 0.04);
+    nook.add(scroll);
+    const roller = cyl(0.025, 0.025, 1.1, trimMat, 0, 0, 0, 8);
+    roller.rotation.z = Math.PI / 2;
+    roller.position.set(-17.6, 3.08, -HZ + 0.05);
+    nook.add(roller);
+    const roller2 = cyl(0.03, 0.03, 1.1, trimMat, 0, 0, 0, 8);
+    roller2.rotation.z = Math.PI / 2;
+    roller2.position.set(-17.6, 1.42, -HZ + 0.05);
+    nook.add(roller2);
+    nook.add(cyl(0.14, 0.1, 0.08, ceramicMat, -15.1, 0.2, -11.75, 12));
+    const stemMatN = std(0x4a6a3d, { roughness: 1 });
+    for (let i = 0; i < 3; i++) {
+      const stem = cyl(0.012, 0.012, 0.36, stemMatN, -15.1 + (i - 1) * 0.03, 0.4, -11.75 + (i % 2) * 0.03, 6);
+      stem.rotation.z = (i - 1) * 0.3;
+      nook.add(stem);
+    }
+    const bloomN = new THREE.Mesh(new THREE.SphereGeometry(0.055, 8, 8), std(PALETTE.cherry, { roughness: 0.8 }));
+    bloomN.position.set(-15.22, 0.58, -11.72);
+    nook.add(bloomN);
+    room.add(nook);
+    // Ceremony table: a small round chabudai with a pot and cups,
+    // two cushions facing the tokonoma.
+    const ct = new THREE.Group();
+    ct.add(cyl(0.5, 0.5, 0.07, darkWoodMat, 0, 0.3, 0, 18));
+    ct.add(cyl(0.09, 0.12, 0.26, trimMat, 0, 0.13, 0, 10));
+    const potC = new THREE.Mesh(new THREE.SphereGeometry(0.13, 14, 10), std(0x37415f, { roughness: 0.4 }));
+    potC.scale.y = 0.78;
+    potC.position.set(-0.1, 0.42, 0);
+    potC.castShadow = true;
+    ct.add(potC);
+    ct.add(cyl(0.045, 0.035, 0.06, ceramicMat, 0.22, 0.36, -0.14, 10));
+    ct.add(cyl(0.045, 0.035, 0.06, ceramicMat, 0.22, 0.36, 0.14, 10));
+    ct.position.set(-16.9, 0, -9.6);
+    room.add(ct);
+    floorCushion(-17.65, -9.6, cushionMats[2], 0.05);
+    floorCushion(-16.3, -9.6, cushionMats[0], -0.06);
+  }
+
+  // --- Kotatsu corner: two kotatsu with an andon lamp between -----------
+  function kotatsu(x, z, blanketMat) {
+    const g = new THREE.Group();
+    g.add(box(1.1, 0.4, 1.1, darkWoodMat, 0, 0.2, 0));
+    g.add(box(1.8, 0.32, 1.8, blanketMat, 0, 0.26, 0));
+    g.add(box(1.25, 0.06, 1.25, darkWoodMat, 0, 0.46, 0));
+    g.add(cyl(0.09, 0.07, 0.08, ceramicMat, 0.25, 0.53, -0.2, 12));
+    g.add(box(0.34, 0.04, 0.24, std(0xb4653f, { roughness: 0.85 }), -0.28, 0.51, 0.22, false));
+    g.position.set(x, 0, z);
+    room.add(g);
+    floorCushion(x - 1.05, z, cushionMats[1], 0.05);
+    floorCushion(x + 1.05, z, cushionMats[2], -0.05);
+    floorCushion(x, z - 1.05, cushionMats[0], 0.03);
+    floorCushion(x, z + 1.05, cushionMats[1], -0.03);
+  }
+  kotatsu(-16.5, 10.1, std(0x8a3033, { roughness: 1 }));
+  kotatsu(-12.2, 10.1, indigoMat);
+  {
+    // Andon: a wooden floor lamp with paper panels (the lantern
+    // material, so it warms up after dark with the pendants).
+    const andon = new THREE.Group();
+    andon.add(box(0.46, 0.05, 0.46, trimMat, 0, 0.03, 0, false));
+    andon.add(box(0.4, 0.78, 0.4, lanternMat, 0, 0.45, 0));
+    andon.add(box(0.46, 0.05, 0.46, trimMat, 0, 0.87, 0, false));
+    andon.position.set(-14.35, 0, 10.1);
+    room.add(andon);
+  }
+
+  // --- Banquettes: bench runs with square tables and chairs -------------
+  // Along the left wall (runs face +x) and the back wall (faces +z).
+  function banquetteTablesX(zList) {
+    for (const tz of zList) {
+      const t = new THREE.Group();
+      t.add(box(0.95, 0.06, 0.95, darkWoodMat, 0, 0.72, 0));
+      t.add(box(0.12, 0.7, 0.12, trimMat, 0, 0.36, 0));
+      t.add(cyl(0.05, 0.04, 0.07, ceramicMat, 0.15, 0.79, 0.12, 10));
+      t.position.set(-18.55, 0, tz);
+      room.add(t);
+      chair(-18.05, tz, -Math.PI / 2);
+    }
+  }
+  for (const [zc, len, tables] of [[-5.4, 4.4, [-6.4, -4.3]], [5.6, 4.0, [4.6, 6.7]]]) {
+    const bench = new THREE.Group();
+    bench.add(box(0.7, 0.42, len, darkWoodMat, 0, 0.21, 0));
+    bench.add(box(0.62, 0.1, len, indigoMat, 0, 0.47, 0));
+    bench.add(box(0.16, 0.85, len, darkWoodMat, -0.28, 0.72, 0));
+    bench.position.set(-19.6, 0, zc);
+    room.add(bench);
+    banquetteTablesX(tables);
+  }
+  {
+    const bench = new THREE.Group();
+    bench.add(box(5.6, 0.42, 0.7, darkWoodMat, 0, 0.21, 0));
+    bench.add(box(5.6, 0.1, 0.62, indigoMat, 0, 0.47, 0));
+    bench.add(box(5.6, 0.85, 0.16, darkWoodMat, 0, 0.72, -0.28));
+    bench.position.set(5.0, 0, -12.05);
+    room.add(bench);
+    for (const tx of [3.4, 6.4]) {
+      const t = new THREE.Group();
+      t.add(box(0.95, 0.06, 0.95, darkWoodMat, 0, 0.72, 0));
+      t.add(box(0.12, 0.7, 0.12, trimMat, 0, 0.36, 0));
+      t.add(cyl(0.05, 0.04, 0.07, ceramicMat, 0.12, 0.79, 0.15, 10));
+      t.position.set(tx, 0, -11.45);
+      room.add(t);
+      chair(tx, -10.85, Math.PI);
+    }
+  }
+
+  // --- Sakura tree centerpiece -------------------------------------------
+  {
+    const g = new THREE.Group();
+    g.add(cyl(1.5, 1.58, 0.5, std(0x6a6f75, { roughness: 0.9 }), 0, 0.25, 0, 22));
+    const soil = new THREE.Mesh(new THREE.CircleGeometry(1.42, 22), std(0x3d2f22, { roughness: 1 }));
+    soil.rotation.x = -Math.PI / 2;
+    soil.position.y = 0.51;
+    g.add(soil);
+    // Bench segments on the planter rim, one per side.
+    for (const [bx, bz, ry] of [[0, -1.38, 0], [0, 1.38, 0], [-1.38, 0, Math.PI / 2], [1.38, 0, Math.PI / 2]]) {
+      const b = box(1.15, 0.1, 0.34, darkWoodMat, bx, 0.56, bz);
+      b.rotation.y = ry;
+      g.add(b);
+    }
+    const trunkMat = std(0x4a3423, { roughness: 1 });
+    const trunk = cyl(0.13, 0.2, 1.7, trunkMat, 0, 1.3, 0, 10);
+    trunk.rotation.z = 0.06;
+    g.add(trunk);
+    for (const [bx, by, bz, rz, rx] of [[0.55, 2.3, 0.1, -0.8, 0], [-0.5, 2.35, -0.15, 0.85, 0.2], [0.05, 2.5, 0.45, 0, -0.8]]) {
+      const br = cyl(0.045, 0.08, 1.15, trunkMat, bx, by, bz, 8);
+      br.rotation.z = rz;
+      br.rotation.x = rx;
+      g.add(br);
+    }
+    const canopyMats = [std(0xf2c4d2, { roughness: 0.85 }), std(PALETTE.cherry, { roughness: 0.85 }), std(0xf7dde6, { roughness: 0.85 }), std(PALETTE.cherryDeep, { roughness: 0.85 })];
+    const canopyGeo = new THREE.IcosahedronGeometry(0.5, 1);
+    const canopySpots = [
+      [0, 3.1, 0, 1.25], [0.9, 2.85, 0.3, 1.0], [-0.85, 2.9, -0.2, 1.05], [0.3, 3.45, -0.5, 0.95],
+      [-0.4, 3.4, 0.55, 0.9], [1.35, 2.6, -0.5, 0.8], [-1.3, 2.65, 0.45, 0.85], [0.65, 3.3, 0.75, 0.8],
+      [-0.7, 3.15, -0.85, 0.8], [0.1, 2.7, 1.0, 0.75], [-0.15, 2.75, -1.05, 0.75], [1.1, 3.2, 0.35, 0.75],
+      [-1.05, 3.25, -0.35, 0.7], [0.45, 3.7, 0.05, 0.7],
+    ];
+    canopySpots.forEach(([bx, by, bz, s], i) => {
+      const b = new THREE.Mesh(canopyGeo, canopyMats[i % 4]);
+      b.position.set(bx, by, bz);
+      b.scale.set(s, s * 0.72, s);
+      b.castShadow = true;
+      g.add(b);
+    });
+    g.position.set(1.8, 0, -2.2);
+    room.add(g);
+    // Fallen petals drifting out from the planter.
+    const petalMatS = std(PALETTE.cherry, { roughness: 1 });
+    for (const [px, pz, pr] of [[0.2, 0.4, 0.4], [3.1, -0.9, 1.2], [0.6, -3.9, 2.1], [3.4, -3.3, 0.8], [-0.3, -0.6, 1.7]]) {
+      const p = new THREE.Mesh(new THREE.CircleGeometry(0.055, 8), petalMatS);
+      p.rotation.x = -Math.PI / 2;
+      p.rotation.z = pr;
+      p.position.set(px, 0.012, pz);
+      room.add(p);
+    }
+  }
+
+  // --- Table field + two-tops ---------------------------------------------
+  roundTable(6, -4);
+  roundTable(12, -4);
+  roundTable(6, 0.8);
+  roundTable(12, 0.8);
+  roundTable(6, 5.6);
+  roundTable(12, 5.6);
+  twoTop(-6, -9); // back lane, west of the back-wall banquette
+  twoTop(6.5, 8.3); // field front edge
+  twoTop(9.6, -9.8); // back nook, before the manga corner
+
+  // --- Manga reading corner + vending machines ----------------------------
+  const spineTex = makeCanvas(512, 256, (c, w, h) => {
+    c.fillStyle = "#4a3423";
+    c.fillRect(0, 0, w, h);
+    let seed = 71;
+    const rnd = () => {
+      seed = (seed * 16807) % 2147483647;
+      return seed / 2147483647;
+    };
+    const cols = ["#c2704e", "#e8a0b4", "#53a6a0", "#e3c878", "#7a86b8", "#a85a6a", "#6a9a5e", "#e6e0d0", "#4a5a8a", "#d97f4a"];
+    for (let s = 0; s < 4; s++) {
+      const y0 = 12 + s * 60;
+      c.fillStyle = "#3d2c1e";
+      c.fillRect(8, y0 + 44, w - 16, 6);
+      let x = 12;
+      while (x < w - 20) {
+        const bw = 7 + rnd() * 9;
+        const bh = 34 + rnd() * 9;
+        c.fillStyle = cols[(rnd() * cols.length) | 0];
+        c.fillRect(x, y0 + 44 - bh, bw, bh);
+        if (rnd() > 0.6) {
+          c.fillStyle = "rgba(246,239,224,.75)";
+          c.fillRect(x + 1.5, y0 + 44 - bh + 5, bw - 3, 2.5);
+        }
+        x += bw + 1.5 + rnd() * 2;
+      }
+    }
+  });
+  function bookshelf(x, z, rotY) {
+    const g = new THREE.Group();
+    g.add(box(2.2, 2.2, 0.38, darkWoodMat, 0, 1.1, 0));
+    const front = new THREE.Mesh(new THREE.PlaneGeometry(2.04, 2.04), std(0xffffff, { map: spineTex, roughness: 0.9 }));
+    front.position.set(0, 1.1, 0.2);
+    g.add(front);
+    g.position.set(x, 0, z);
+    g.rotation.y = rotY;
+    room.add(g);
+  }
+  bookshelf(12.7, -12.18, 0);
+  bookshelf(15.25, -12.18, 0);
+  bookshelf(17.8, -12.18, 0);
+  bookshelf(19.78, -8.4, -Math.PI / 2);
+  {
+    // Two low lounge chairs, a side table, and floor cushions.
+    function loungeChair(x, z, rotY) {
+      const g = new THREE.Group();
+      g.add(box(0.85, 0.16, 0.8, darkWoodMat, 0, 0.3, 0));
+      g.add(box(0.78, 0.09, 0.72, cushionMats[1], 0, 0.42, 0));
+      const back = box(0.85, 0.75, 0.14, darkWoodMat, 0, 0.68, -0.36);
+      back.rotation.x = -0.16;
+      g.add(back);
+      g.add(box(0.78, 0.5, 0.08, cushionMats[1], 0, 0.66, -0.33));
+      g.position.set(x, 0, z);
+      g.rotation.y = rotY;
+      room.add(g);
+    }
+    loungeChair(15.9, -9.4, Math.PI + 0.3);
+    loungeChair(17.2, -9.3, Math.PI - 0.25);
+    const sideT = new THREE.Group();
+    sideT.add(cyl(0.3, 0.3, 0.05, darkWoodMat, 0, 0.5, 0, 14));
+    sideT.add(cyl(0.05, 0.05, 0.48, trimMat, 0, 0.25, 0, 8));
+    sideT.add(box(0.3, 0.04, 0.22, std(0x53a6a0, { roughness: 0.85 }), 0, 0.55, 0, false));
+    sideT.position.set(16.55, 0, -9.95);
+    room.add(sideT);
+    floorCushion(16.2, -8.48, cushionMats[0], 0.15);
+    floorCushion(15.55, -8.48, cushionMats[2], -0.1);
+  }
+  function vendingMachine(x, z, glowColor, canCols) {
+    const frontTex = makeCanvas(128, 256, (c, w, h) => {
+      c.fillStyle = "#22242c";
+      c.fillRect(0, 0, w, h);
+      c.fillStyle = glowColor;
+      c.fillRect(10, 12, w - 20, h - 90);
+      c.fillStyle = "rgba(20,22,30,.85)";
+      c.fillRect(16, 18, w - 32, h - 102);
+      let seed = 41;
+      const rnd = () => {
+        seed = (seed * 16807) % 2147483647;
+        return seed / 2147483647;
+      };
+      for (let rI = 0; rI < 5; rI++) {
+        const y0 = 26 + rI * 30;
+        for (let cx = 22; cx < w - 26; cx += 15) {
+          c.fillStyle = canCols[(rnd() * canCols.length) | 0];
+          c.fillRect(cx, y0, 10, 20);
+          c.fillStyle = "rgba(255,255,255,.35)";
+          c.fillRect(cx, y0 + 3, 10, 3);
+        }
+        c.fillStyle = "rgba(240,244,255,.5)";
+        c.fillRect(18, y0 + 24, w - 36, 2);
+      }
+      c.fillStyle = "#101116";
+      c.fillRect(14, h - 62, w - 28, 40);
+      c.fillStyle = "rgba(240,244,255,.25)";
+      c.fillRect(14, h - 62, w - 28, 5);
+    });
+    const g = new THREE.Group();
+    g.add(box(0.75, 1.9, 1.15, std(0x2b2e36, { roughness: 0.5, metalness: 0.25 }), 0, 0.95, 0));
+    const front = new THREE.Mesh(new THREE.PlaneGeometry(1.02, 1.78),
+      new THREE.MeshStandardMaterial({ map: frontTex, emissive: 0xffffff, emissiveMap: frontTex, emissiveIntensity: 0.55, roughness: 0.4 }));
+    front.rotation.y = -Math.PI / 2;
+    front.position.set(-0.39, 0.95, 0);
+    g.add(front);
+    g.position.set(x, 0, z);
+    room.add(g);
+  }
+  vendingMachine(19.55, -10.6, "#9fe8ff", ["#e34a4a", "#f2f2f2", "#3a7bd5", "#f2c14e", "#57a773"]);
+  vendingMachine(19.55, -11.85, "#ffd9a0", ["#e2703a", "#e8a0b4", "#8a5aa8", "#57a773", "#e3c878"]);
+
+  // --- Koi pond + rock garden (front-right) -------------------------------
+  {
+    const gravelTex = makeCanvas(512, 256, (c, w, h) => {
+      c.fillStyle = "#cfc4ae";
+      c.fillRect(0, 0, w, h);
+      let seed = 97;
+      const rnd = () => {
+        seed = (seed * 16807) % 2147483647;
+        return seed / 2147483647;
+      };
+      for (let s = 0; s < 2600; s++) {
+        c.fillStyle = rnd() > 0.5 ? "rgba(120,108,88,.16)" : "rgba(255,252,244,.14)";
+        c.fillRect(rnd() * w, rnd() * h, 1.6, 1.6);
+      }
+      // Raked waves: soft concentric arcs.
+      c.strokeStyle = "rgba(110,98,78,.35)";
+      c.lineWidth = 2.5;
+      for (let r = 14; r < 130; r += 13) {
+        c.beginPath(); c.arc(w * 0.3, h * 0.5, r, 0, 7); c.stroke();
+      }
+      c.strokeStyle = "rgba(110,98,78,.22)";
+      for (let y = 16; y < h; y += 15) {
+        c.beginPath();
+        for (let x = 0; x <= w; x += 8) c.lineTo(x, y + Math.sin(x / 46) * 3);
+        c.stroke();
+      }
+    });
+    const gravel = new THREE.Mesh(new THREE.PlaneGeometry(8.9, 4.56), std(0xffffff, { map: gravelTex, roughness: 1 }));
+    gravel.rotation.x = -Math.PI / 2;
+    gravel.position.set(15.26, 0.008, 9.88);
+    gravel.receiveShadow = true;
+    room.add(gravel);
+    // The pond: stone rim, dark water, three koi drifting near the top.
+    const pond = new THREE.Group();
+    pond.add(cyl(1.78, 1.86, 0.16, std(0x6a6f75, { roughness: 0.95 }), 0, 0.08, 0, 24));
+    const water = new THREE.Mesh(new THREE.CircleGeometry(1.68, 24), std(0x2e5064, { roughness: 0.12, metalness: 0.15 }));
+    water.rotation.x = -Math.PI / 2;
+    water.position.y = 0.17;
+    pond.add(water);
+    const koiMats = [std(0xe2703a, { roughness: 0.6 }), std(0xf2ede2, { roughness: 0.6 }), std(0xe8a0b4, { roughness: 0.6 })];
+    [[-0.5, 0.3, 0.5], [0.45, -0.35, 2.4], [0.15, 0.75, 1.2]].forEach(([kx, kz, kr], i) => {
+      const koi = new THREE.Mesh(new THREE.SphereGeometry(0.16, 10, 8), koiMats[i]);
+      koi.scale.set(1.7, 0.28, 0.62);
+      koi.position.set(kx, 0.18, kz);
+      koi.rotation.y = kr;
+      pond.add(koi);
+    });
+    for (let i = 0; i < 9; i++) {
+      const a = (i / 9) * Math.PI * 2 + 0.2;
+      const rock = new THREE.Mesh(new THREE.IcosahedronGeometry(0.17, 0), std(0x7a7d80, { roughness: 1 }));
+      rock.position.set(Math.cos(a) * 1.92, 0.1, Math.sin(a) * 1.92);
+      rock.scale.y = 0.7;
+      pond.add(rock);
+    }
+    pond.position.set(13.2, 0, 9.9);
+    room.add(pond);
+    // Stepping stones across the gravel.
+    for (const [sx2, sz2] of [[16.3, 9.2], [17.2, 10.3], [16.5, 11.3]]) {
+      room.add(cyl(0.42, 0.46, 0.07, std(0x8a8d90, { roughness: 1 }), sx2, 0.035, sz2, 12));
+    }
+    // Stone lanterns (toro): base, post, firebox with a paper-warm
+    // core, cap and jewel.
+    function stoneLantern(x, z) {
+      const g = new THREE.Group();
+      const stone = std(0x8a8d90, { roughness: 1 });
+      g.add(box(0.42, 0.1, 0.42, stone, 0, 0.05, 0));
+      g.add(cyl(0.09, 0.11, 0.5, stone, 0, 0.35, 0, 10));
+      g.add(box(0.36, 0.26, 0.36, stone, 0, 0.73, 0));
+      g.add(box(0.24, 0.16, 0.24, lanternMat, 0, 0.73, 0, false));
+      const cap = cyl(0.02, 0.34, 0.2, stone, 0, 0.96, 0, 4);
+      cap.rotation.y = Math.PI / 4;
+      g.add(cap);
+      const jewel = new THREE.Mesh(new THREE.SphereGeometry(0.06, 8, 8), stone);
+      jewel.position.y = 1.1;
+      g.add(jewel);
+      g.position.set(x, 0, z);
+      room.add(g);
+    }
+    stoneLantern(11.6, 8.2);
+    stoneLantern(18.9, 11.5);
+    // Bamboo fence along the garden's north edge.
+    const bambooMat = std(0xa8a06a, { roughness: 0.9 });
+    for (let fx = 11.2; fx <= 19.45; fx += 0.75) {
+      room.add(cyl(0.035, 0.035, 1.1, bambooMat, fx, 0.55, 7.75, 6));
+    }
+    for (const ry of [0.3, 0.85]) {
+      const rail = cyl(0.025, 0.025, 8.4, bambooMat, 0, 0, 0, 6);
+      rail.rotation.z = Math.PI / 2;
+      rail.position.set(15.3, ry, 7.78);
+      room.add(rail);
+    }
+    // A bench at the garden's north edge, facing the pond.
+    const pbench = new THREE.Group();
+    pbench.add(box(1.9, 0.1, 0.45, darkWoodMat, 0, 0.44, 0));
+    pbench.add(box(0.14, 0.42, 0.4, trimMat, -0.75, 0.21, 0));
+    pbench.add(box(0.14, 0.42, 0.4, trimMat, 0.75, 0.21, 0));
+    pbench.position.set(17.6, 0, 8.15);
+    pbench.rotation.y = 0.35;
+    room.add(pbench);
+    // Rocks and a small pine for the garden's east side.
+    const rockMat = std(0x7a7d80, { roughness: 1 });
+    for (const [rx, rz, rs] of [[12.1, 11.6, 0.3], [15.8, 8.35, 0.22], [19.0, 8.7, 0.26], [11.35, 10.9, 0.18]]) {
+      const rock = new THREE.Mesh(new THREE.IcosahedronGeometry(rs, 0), rockMat);
+      rock.position.set(rx, rs * 0.55, rz);
+      rock.scale.y = 0.75;
+      rock.castShadow = true;
+      room.add(rock);
+    }
+    const pine = new THREE.Group();
+    pine.add(cyl(0.05, 0.08, 0.7, std(0x5a4030, { roughness: 1 }), 0, 0.35, 0, 8));
+    const pineMats = [std(0x3e6a38), std(0x4e7a44)];
+    [[0, 0.95, 0, 0.5], [0.3, 0.8, 0.15, 0.36], [-0.28, 0.85, -0.1, 0.38]].forEach(([lx, ly, lz, s], i) => {
+      const blob = new THREE.Mesh(new THREE.IcosahedronGeometry(s, 1), pineMats[i % 2]);
+      blob.position.set(lx, ly, lz);
+      blob.scale.y = 0.5;
+      blob.castShadow = true;
+      pine.add(blob);
+    });
+    pine.position.set(18.6, 0, 9.9);
+    room.add(pine);
+  }
+
+  // --- Front-curb bench row: a long engawa-style bench, five tables -----
+  {
+    const bench = new THREE.Group();
+    bench.add(box(20.4, 0.14, 0.55, darkWoodMat, 0, 0.42, 0));
+    bench.add(box(20.4, 0.07, 0.5, indigoMat, 0, 0.53, 0));
+    for (let lx = -9.6; lx <= 9.6; lx += 3.2) {
+      bench.add(box(0.16, 0.36, 0.44, trimMat, lx, 0.18, 0, false));
+    }
+    bench.position.set(0, 0, 11.85);
+    room.add(bench);
+    for (const tx of [-9, -4.5, 0, 4.5, 9]) {
+      const t = new THREE.Group();
+      t.add(box(0.85, 0.05, 0.85, darkWoodMat, 0, 0.62, 0));
+      t.add(box(0.1, 0.6, 0.1, trimMat, 0, 0.31, 0));
+      t.add(cyl(0.05, 0.04, 0.07, ceramicMat, 0.14, 0.68, 0.1, 10));
+      t.position.set(tx, 0, 11.0);
+      room.add(t);
+      chair(tx, 10.7, 0);
+    }
+  }
 
   // --- Cherry-blossom branch in a tall vase ------------------------------
   {
@@ -738,11 +1322,11 @@ export function createTokyoView(container, opts = {}) {
       b.castShadow = true;
       g.add(b);
     });
-    g.position.set(-8.7, 0, 4.9);
+    g.position.set(-2.7, 0, 4.7);
     room.add(g);
     // Fallen petals on the tatami nearby: flat pink discs.
     const petalMat = std(PALETTE.cherry, { roughness: 1 });
-    for (const [px, pz, pr] of [[-7.9, 4.3, 0.4], [-8.2, 5.5, 1.2], [-9.2, 3.9, 2.1], [-7.6, 5.2, 0.8]]) {
+    for (const [px, pz, pr] of [[-1.9, 4.1, 0.4], [-2.2, 5.3, 1.2], [-3.3, 3.8, 2.1], [-1.7, 5.0, 0.8]]) {
       const p = new THREE.Mesh(new THREE.CircleGeometry(0.055, 8), petalMat);
       p.rotation.x = -Math.PI / 2;
       p.rotation.z = pr;
@@ -751,20 +1335,7 @@ export function createTokyoView(container, opts = {}) {
     }
   }
 
-  // Low bench along the front curb, with a folded throw.
-  {
-    const bench = new THREE.Group();
-    bench.add(box(3.4, 0.3, 0.8, darkWoodMat, 0, 0.28, 0));
-    bench.add(box(3.2, 0.12, 0.7, cushionMats[0], 0, 0.49, 0));
-    bench.add(box(0.7, 0.09, 0.55, cushionMats[1], -0.9, 0.6, 0, false));
-    for (const [lx, lz] of [[-1.5, -0.28], [1.5, -0.28], [-1.5, 0.28], [1.5, 0.28]]) {
-      bench.add(box(0.12, 0.14, 0.12, trimMat, lx, 0.07, lz));
-    }
-    bench.position.set(2.2, 0, 5.35);
-    room.add(bench);
-  }
-
-  // Bonsai on a low stand in the window nook, left side.
+  // Bonsai on a low stand beside the tea-ceremony nook.
   {
     const g = new THREE.Group();
     g.add(box(0.9, 0.5, 0.6, darkWoodMat, 0, 0.25, 0));
@@ -780,7 +1351,7 @@ export function createTokyoView(container, opts = {}) {
       leaf.castShadow = true;
       g.add(leaf);
     });
-    g.position.set(-8.6, 0, -4.6);
+    g.position.set(-13.9, 0, -11.6);
     room.add(g);
   }
 
@@ -908,7 +1479,7 @@ export function createTokyoView(container, opts = {}) {
       if (!key) continue;
       seen.add(key);
       let av = avatars.get(key);
-      const w = serverToWorld(a.x || 500, a.y || 310);
+      const w = tokyoToWorld(a.x || 500, a.y || 310);
       if (!av) {
         const parts = buildAvatar(a);
         parts.group.position.set(w.x, 0, w.z);
@@ -1161,7 +1732,7 @@ export function createTokyoView(container, opts = {}) {
     walkMark = { x: wx, z: wz, name: name || null, t0: performance.now(), holdMs, fade: 0 };
   }
   function showWalkMarker(serverX, serverY) {
-    const w = serverToWorld(serverX, serverY);
+    const w = tokyoToWorld(serverX, serverY);
     showWalkMark(w.x, w.z, selfName(), 20000);
   }
   // The server says the walk has ended: fade the ring now.
@@ -1200,8 +1771,8 @@ export function createTokyoView(container, opts = {}) {
       updateCamera();
       return;
     }
-    camTarget.x = Math.max(-9.4, Math.min(9.4, camTarget.x));
-    camTarget.z = Math.max(-6, Math.min(6, camTarget.z));
+    camTarget.x = Math.max(-16, Math.min(16, camTarget.x));
+    camTarget.z = Math.max(-10.5, Math.min(10.5, camTarget.z));
     camTarget.y = 0;
     updateCamera();
   }
@@ -1238,7 +1809,7 @@ export function createTokyoView(container, opts = {}) {
     focusGoal = { x: s.x, z: s.z, zoom: s.zoom, yaw: typeof s.yaw === "number" ? s.yaw : 0 };
   }
   function focusOn(serverX, serverY, zoom = 1.9) {
-    const w = serverToWorld(serverX, serverY);
+    const w = tokyoToWorld(serverX, serverY);
     focusGoal = { x: w.x, z: w.z, zoom, yaw: camYaw };
   }
 
