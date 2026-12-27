@@ -2803,17 +2803,25 @@ function replayMissed(ws, room, lastSeq) {
 // IN SYNC with the furniture placement in web/plaza3d.js. The Cafe
 // renders its floor at 25 server px per world unit (4x the floor area
 // of the other rooms), so each piece's footprint here is its world
-// size x 25: service counter + pastry case at the back, banquettes
-// right and back-left, communal table left, olive-tree planter with
-// benches at the center, round-table clusters, the fireplace lounge
-// (back-right), the reading nook shelves + chairs (front-left), the
-// conservatory planters (front-right), potted palms in the corners.
+// size x 25: service counter + pastry case at the back, booth runs
+// lining both side walls and the back wall, communal table left,
+// olive-tree planter with benches at the center, a dense field of
+// round tables (3x3 left/center, second cluster mid-right, one under
+// the back-wall niche, two-seaters along the front curb), the
+// fireplace lounge (back-right), the reading nook shelves + chairs
+// (front-left), the conservatory planters (front-right), potted
+// palms in the corners.
 const PLAZA_RECTS = [
   [408, 26, 592, 64], // service counter
   [630, 35, 660, 55], // pastry case
   [208, 15, 317, 82], // back-left banquette + its tables and chairs
-  [910, 103, 977, 217], // right banquette, back
-  [910, 295, 977, 398], // right banquette, front
+  [75, 15, 184, 82], // back-wall banquette, left of the counter
+  [910, 103, 977, 217], // right banquette run, back
+  [910, 217, 977, 296], // right banquette run, middle
+  [910, 295, 977, 398], // right banquette run, front
+  [910, 396, 977, 475], // right banquette run, toward the conservatory
+  [23, 53, 90, 167], // left-wall banquette under the windows, back
+  [23, 168, 90, 219], // left-wall banquette under the windows, front (single table)
   [17, 220, 93, 350], // communal table + chairs
   [467, 297, 533, 363], // olive-tree planter + surrounding benches
   [780, 0, 945, 86], // fireplace lounge: breast, sofa, armchairs, coffee table
@@ -2821,10 +2829,15 @@ const PLAZA_RECTS = [
   [793, 590, 982, 613], // conservatory planter boxes along the front curb
 ];
 const PLAZA_CIRCLES = [
-  [337, 185, 40], [663, 185, 40], // round tables, chairs included (main cluster)
-  [337, 435, 40], [663, 435, 40],
-  [800, 230, 40], [800, 395, 40], // round tables, second cluster
-  [807, 525, 40], [920, 500, 40], // conservatory two-seaters
+  [200, 210, 40], [350, 210, 40], [663, 210, 40], // round tables, chairs included (back row)
+  [200, 330, 40], [350, 330, 40], // round tables, middle row flanking the olive tree
+  [200, 450, 40], [350, 450, 40], [663, 450, 40], // round tables, front row of the field
+  [775, 230, 40], [775, 395, 40], // round tables, second cluster
+  [755, 150, 40], // round table under the back-wall niche
+  [815, 530, 40], [937, 547, 40], // conservatory two-seaters
+  [200, 565, 40], [285, 565, 40], // front-curb two-seaters, left
+  [450, 570, 40], // front-curb two-seater, center (between the palms)
+  [555, 578, 40], // front-curb two-seater, right of center (chairs N-S, palm behind)
   [63, 490, 18], [63, 555, 18], // reading-nook armchairs
   [63, 522, 9], // reading-nook side table
   [35, 522, 6], // reading-nook floor lamp

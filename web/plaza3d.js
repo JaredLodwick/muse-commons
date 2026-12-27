@@ -843,7 +843,8 @@ export function createPlazaView(container, opts = {}) {
   scene.add(sun);
   scene.add(sun.target);
   const tableLights = [];
-  for (const [lx, lz] of [[-6.5, -5], [6.5, -5], [-6.5, 5], [6.5, 5], [0, 0.8]]) {
+  for (const [lx, lz] of [[-6.0, -4.0], [6.52, -4.0], [-6.0, 5.6], [6.52, 5.6], [0, 0.8],
+    [-12.0, 0.8], [11.0, 0], [10.2, -6.4]]) {
     const pl = new THREE.PointLight(0xffc98a, 12, 14, 1.8);
     pl.position.set(lx, 3.6, lz);
     scene.add(pl);
@@ -1543,17 +1544,30 @@ export function createPlazaView(container, opts = {}) {
     return g;
   }
 
-  // Round tables dot the open floor in clusters; banquettes line
-  // the right wall. Main cluster around the olive tree, a second
-  // cluster mid-right, and two-seaters in the conservatory corner.
-  room.add(roundTable(-6.5, -5, 4, 0.4));
-  room.add(roundTable(6.5, -5, 4, 0.1));
-  room.add(roundTable(-6.5, 5, 4, 0.7));
-  room.add(roundTable(6.5, 5, 4, 0.3));
-  room.add(roundTable(12, -3.2, 4, 0.5));
-  room.add(roundTable(12, 3.4, 4, 0.2));
-  room.add(roundTable(12.3, 8.6, 2, 0.3));
-  room.add(roundTable(16.8, 7.6, 2, 0.8));
+  // Round tables fill the open floor in clusters, cafe-style:
+  // booth-lined walls (below) and a dense table field inside, with
+  // clear lanes on the entrance-to-counter axis and around the
+  // olive tree. A 3x3 field left and center of the tree, a second
+  // cluster mid-right, one table under the back-wall niche, and
+  // two-seaters in the conservatory corner and along the front
+  // curb (window seats).
+  room.add(roundTable(-12.0, -4.0, 4, 0.4));
+  room.add(roundTable(-6.0, -4.0, 4, 0.1));
+  room.add(roundTable(6.52, -4.0, 4, 0.7));
+  room.add(roundTable(-12.0, 0.8, 4, 0.9));
+  room.add(roundTable(-6.0, 0.8, 4, 0.6));
+  room.add(roundTable(-12.0, 5.6, 4, 0.5));
+  room.add(roundTable(-6.0, 5.6, 4, 0.3));
+  room.add(roundTable(6.52, 5.6, 4, 0.8));
+  room.add(roundTable(11.0, -3.2, 4, 0.5));
+  room.add(roundTable(11.0, 3.4, 4, 0.2));
+  room.add(roundTable(10.2, -6.4, 4, 0.15));
+  room.add(roundTable(12.6, 8.8, 2, 0.3));
+  room.add(roundTable(17.5, 9.5, 2, 0.8));
+  room.add(roundTable(-12.0, 10.2, 2, 0.5));
+  room.add(roundTable(-8.6, 10.2, 2, 1.1));
+  room.add(roundTable(-2.0, 10.4, 2, 0));
+  room.add(roundTable(2.2, 10.72, 2, Math.PI / 2));
 
   function banquette(x, z, w, rotY = 0) {
     const g = new THREE.Group();
@@ -1586,6 +1600,19 @@ export function createPlazaView(container, opts = {}) {
   room.add(banquette(18.6, -6, 4.4, -Math.PI / 2));
   room.add(banquette(18.6, 1.5, 4.0, -Math.PI / 2));
   room.add(banquette(-9.5, -11.3, 4.2, 0));
+  // Booth runs line both side walls and the back wall, the way a
+  // real cafe packs its perimeter: a near-continuous run down the
+  // right wall, two runs under the left windows (split by the
+  // communal table), and a second back-wall run left of the counter.
+  room.add(banquette(18.6, -2.15, 3.0, -Math.PI / 2));
+  room.add(banquette(18.6, 5.0, 3.0, -Math.PI / 2));
+  room.add(banquette(-14.8, -11.3, 4.0, 0));
+  room.add(banquette(-18.6, -8, 4.4, Math.PI / 2));
+  room.add(banquette(-18.6, -4.65, 1.9, Math.PI / 2));
+  // Rugs under the new table field and the front curb seats.
+  sectionRug(11, 13.4, sectionRugTex("#bd8a5a", "110,75,40", "#8a5a34", "252,238,215"), -9.2, 0.8);
+  sectionRug(7.5, 3.6, sectionRugTex("#d3ba8f", "150,120,75", "#a8895a", "255,246,225"), -10.3, 10.2);
+  sectionRug(4.6, 4.6, sectionRugTex("#bd8a5a", "110,75,40", "#8a5a34", "252,238,215"), 10.2, -6.6);
 
   // Long communal table on the left.
   function communalTable(x, z) {
