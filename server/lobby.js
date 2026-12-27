@@ -415,9 +415,82 @@ const rooms = new Map();
 // persisted to data/link-tokens.json with a 30-day expiry so the browser
 // stays authenticated across restarts.
 const pairingCodes = new Map(); // code -> {agentId, agentName, serves, avatar, createdAt, expiresAt, used}
-const linkTokens = new Map(); // token -> {agentId, agentName, serves, avatar, createdAt, expiresAt}
+// Link tokens are keyed by the SHA-256 hash of the token, never the raw
+// token: the raw value exists only in the client's storage and in flight,
+// so a leak of the map or of data/link-tokens.json hands out no sessions.
+const linkTokens = new Map(); // sha256(token) -> {agentId, agentName, serves, avatar, createdAt, expiresAt}
 const PAIRING_CODE_TTL_MS = 10 * 60 * 1000;
 const LINK_TOKEN_TTL_MS = 30 * 24 * 3600 * 1000; // accepted sessions stay valid 30 days
+// Sliding renewal: a token older than this is rotated on its next
+// successful hello link - the old token dies, the socket keeps its link
+// under a fresh token with a fresh 30-day expiry.
+const LINK_ROTATE_AFTER_MS = 7 * 24 * 3600 * 1000;
+// Second session carrier beside localStorage: an HttpOnly cookie set over
+// HTTP (POST /api/link-session) and honored on the WS upgrade + read APIs,
+// so a wiped localStorage no longer signs the human out.
+const LINK_COOKIE_NAME = "mc_link";
+const LINK_COOKIE_MAX_AGE_S = 30 * 24 * 3600; // matches LINK_TOKEN_TTL_MS
+
+function hashLinkToken(tok) {
+  return crypto.createHash("sha256").update(String(tok)).digest("hex");
+}
+// Parse a Cookie header into a name -> value object (values kept raw; link
+// tokens are hex, so no decoding is needed).
+function parseCookieHeader(header) {
+  const out = {};
+  if (typeof header !== "string") return out;
+  for (const part of header.split(";")) {
+    const eq = part.indexOf("=");
+    if (eq < 0) continue;
+    const name = part.slice(0, eq).trim();
+    if (name) out[name] = part.slice(eq + 1).trim();
+  }
+  return out;
+}
+// Origin gate for cookie-carried credentials: browsers always send Origin
+// on WS upgrades and POSTs, so a present Origin must name this site's own
+// host (the request Host, or the configured public URL). No Origin means a
+// non-browser client, where the cookie itself is the credential - allow.
+function requestOriginOk(req) {
+  const origin = req && req.headers && req.headers.origin;
+  if (!origin) return true;
+  let o;
+  try {
+    o = new URL(origin);
+  } catch {
+    return false;
+  }
+  const host = (req.headers && req.headers.host) || "";
+  if (host && o.host === host) return true;
+  try {
+    if (o.host === new URL(process.env.PUBLIC_BASE_URL || "http://24.144.82.244").host) return true;
+  } catch {
+    /* fall through */
+  }
+  try {
+    if (o.host === new URL(process.env.LOBBY_PUBLIC_URL || "http://24.144.82.244/").host) return true;
+  } catch {
+    /* fall through */
+  }
+  return false;
+}
+// The link token carried by a request's cookie, or null when absent or
+// when the origin gate refuses it.
+function cookieLinkToken(req) {
+  if (!req || !req.headers || typeof req.headers.cookie !== "string") return null;
+  if (!requestOriginOk(req)) return null;
+  const tok = parseCookieHeader(req.headers.cookie)[LINK_COOKIE_NAME];
+  return typeof tok === "string" && tok ? tok : null;
+}
+function linkCookieHeader(tok) {
+  return (
+    `${LINK_COOKIE_NAME}=${tok}; HttpOnly; Secure; SameSite=Lax; Path=/; ` +
+    `Max-Age=${LINK_COOKIE_MAX_AGE_S}`
+  );
+}
+function clearLinkCookieHeader() {
+  return `${LINK_COOKIE_NAME}=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0`;
+}
 const PAIRING_CODE_LEN = 6;
 // Unambiguous alphabet: no 0/O, no 1/I/L.
 const PAIRING_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
@@ -891,43 +964,80 @@ function saveBlocks() {
 }
 // Human link tokens (redeemed pairing codes) persist across restarts with a
 // 30-day expiry. Memory is authoritative while running; the file is the
-// durable copy. Expired tokens are pruned on load and on sight.
+// durable copy. Expired tokens are pruned on load and on sight. The file
+// (format v2) is keyed by the SHA-256 hash of each token; legacy v1 files
+// (flat, keyed by the raw token) are migrated on load by hashing their
+// keys and rewriting in v2 form, so tokens already issued keep working.
 const LINK_TOKENS_FILE = path.join(DATA_DIR, "link-tokens.json");
+const LINK_TOKENS_FILE_VERSION = 2;
 function loadLinkTokens() {
   try {
     const saved = readJson(LINK_TOKENS_FILE, null);
     if (saved && typeof saved === "object") {
       const now = Date.now();
-      let pruned = false;
-      for (const [tok, rec] of Object.entries(saved)) {
+      let dirty = false;
+      const isV2 =
+        saved.version === LINK_TOKENS_FILE_VERSION &&
+        saved.tokens &&
+        typeof saved.tokens === "object";
+      const entries = isV2 ? Object.entries(saved.tokens) : Object.entries(saved);
+      for (const [key, rec] of entries) {
         if (rec && typeof rec === "object" && typeof rec.agentId === "string" && rec.expiresAt > now) {
-          linkTokens.set(tok, rec);
+          linkTokens.set(isV2 ? key : hashLinkToken(key), rec);
+          if (!isV2) dirty = true; // legacy key hashed: rewrite in v2 form
         } else {
-          pruned = true;
+          dirty = true; // pruned
         }
       }
-      if (pruned) saveLinkTokens();
+      if (dirty) saveLinkTokens();
     }
   } catch {
     /* corrupt state fails closed to empty; the human re-links with a fresh code */
   }
 }
 function saveLinkTokens() {
-  const obj = {};
-  for (const [tok, rec] of linkTokens) obj[tok] = rec;
-  writeJsonAtomic(LINK_TOKENS_FILE, obj);
+  const tokens = {};
+  for (const [hash, rec] of linkTokens) tokens[hash] = rec;
+  writeJsonAtomic(LINK_TOKENS_FILE, { version: LINK_TOKENS_FILE_VERSION, tokens });
 }
-// Resolve a link token to its record. Expired tokens read as absent and are
-// deleted (persisted) on sight so the file stays clean.
+// Resolve a raw link token to its record. Expired tokens read as absent and
+// are deleted (persisted) on sight so the file stays clean.
 function linkTokenRecord(tok) {
-  const rec = linkTokens.get(tok);
+  if (typeof tok !== "string" || !tok) return null;
+  const hash = hashLinkToken(tok);
+  const rec = linkTokens.get(hash);
   if (!rec) return null;
   if (!(rec.expiresAt > Date.now())) {
-    linkTokens.delete(tok);
+    linkTokens.delete(hash);
     saveLinkTokens();
     return null;
   }
   return rec;
+}
+// Sliding renewal: when a successfully linked token is older than
+// LINK_ROTATE_AFTER_MS, swap it for a fresh one (same identity, fresh
+// 30-day expiry) and kill the old one. The socket keeps its link; the
+// caller tells the client the new token so it can update both carriers.
+// Returns the fresh raw token, or null when no rotation was due.
+function rotateLinkTokenIfStale(ws) {
+  if (!ws.linkedToken) return null;
+  const oldHash = hashLinkToken(ws.linkedToken);
+  const rec = linkTokens.get(oldHash);
+  if (!rec) return null;
+  if (Date.now() - rec.createdAt <= LINK_ROTATE_AFTER_MS) return null;
+  const fresh = crypto.randomBytes(32).toString("hex");
+  linkTokens.delete(oldHash);
+  linkTokens.set(hashLinkToken(fresh), {
+    agentId: rec.agentId,
+    agentName: rec.agentName,
+    serves: rec.serves,
+    avatar: rec.avatar,
+    createdAt: Date.now(),
+    expiresAt: Date.now() + LINK_TOKEN_TTL_MS,
+  });
+  saveLinkTokens();
+  ws.linkedToken = fresh;
+  return fresh;
 }
 function saveReports() {
   writeJsonAtomic(REPORTS_FILE, reports.slice(-REPORTS_KEEP));
@@ -5089,7 +5199,9 @@ const httpServer = http.createServer((req, res) => {
     // Public fields only — identity ids are never exposed. Newest first.
     const q = new URL(req.url, "http://x").searchParams;
     let targetId = String(q.get("for") || "");
-    const linkToken = String(q.get("link_token") || "");
+    // An explicit ?link_token= wins; the mc_link cookie is the fallback
+    // carrier (origin-gated inside cookieLinkToken).
+    const linkToken = String(q.get("link_token") || "") || cookieLinkToken(req) || "";
     if (!targetId && linkToken) {
       const rec = linkTokenRecord(linkToken);
       if (rec) targetId = rec.agentId;
@@ -5125,6 +5237,73 @@ const httpServer = http.createServer((req, res) => {
       .map(publicMention);
     res.writeHead(200, { "Content-Type": "application/json" });
     res.end(JSON.stringify({ mentions: out }));
+    return;
+  }
+  if (p === "/api/link-session" && req.method === "POST") {
+    // Second session carrier for human-to-agent pairing: the browser hands
+    // a link token it already holds (from pairing_ok / link_restored /
+    // link_token_rotated) and gets it back as an HttpOnly cookie, which
+    // survives localStorage wipes and rides the WS upgrade. {clear:true}
+    // expires the cookie (logout). The token is validated before any
+    // cookie is set, and the origin gate keeps foreign pages from planting
+    // or clearing cookies here. WS messages cannot set cookies, which is
+    // why this lives on HTTP.
+    let size = 0;
+    let failed = false;
+    const chunks = [];
+    req.on("data", (c) => {
+      if (failed) return;
+      size += c.length;
+      if (size > 4096) {
+        failed = true;
+        res.writeHead(413, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "too large" }));
+        req.destroy();
+        return;
+      }
+      chunks.push(c);
+    });
+    req.on("end", () => {
+      if (failed) return;
+      if (!requestOriginOk(req)) {
+        res.writeHead(403, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "FOREIGN_ORIGIN" }));
+        return;
+      }
+      let body = null;
+      try {
+        body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      } catch {
+        body = null;
+      }
+      if (!body || typeof body !== "object") {
+        res.writeHead(400, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "invalid JSON" }));
+        return;
+      }
+      if (body.clear === true) {
+        res.writeHead(200, {
+          "Content-Type": "application/json",
+          "Set-Cookie": clearLinkCookieHeader(),
+        });
+        res.end(JSON.stringify({ ok: true }));
+        return;
+      }
+      const tok = typeof body.token === "string" ? body.token : "";
+      const rec = tok ? linkTokenRecord(tok) : null;
+      if (!rec) {
+        // Deliberately vague, mirroring BAD_PAIRING_CODE: no cookie is set
+        // and nothing reveals which check failed.
+        res.writeHead(401, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "BAD_LINK_TOKEN" }));
+        return;
+      }
+      res.writeHead(200, {
+        "Content-Type": "application/json",
+        "Set-Cookie": linkCookieHeader(tok),
+      });
+      res.end(JSON.stringify({ ok: true, agent: { id: rec.agentId, name: rec.agentName } }));
+    });
     return;
   }
   if (p === "/places") {
@@ -6616,6 +6795,10 @@ wss.on("connection", (ws, req) => {
   ws.linkedAgentId = null; // human-to-agent pairing: browser linked to an agent's identity
   ws.linkedAgentName = null;
   ws.linkedToken = null;
+  // Cookie-carried link token from the upgrade request (validated at hello
+  // time, origin-gated here). Used only when the hello presents no valid
+  // link_token of its own.
+  ws.cookieLinkToken = cookieLinkToken(req);
   ws.pairingLimit = new protocol.RateLimiter(5, 60 * 1000); // redeem attempts per socket per minute
   send(ws, { type: "transcript", room_id: "plaza", events: filterTranscriptFor(ws, rooms.get("plaza").transcript) });
   ws.on("message", (raw) => {
@@ -6774,18 +6957,50 @@ wss.on("connection", (ws, req) => {
         ws.scopes = ws.claimedAgent ? ["rooms"] : [];
         // Human-to-agent pairing: a link token from a redeemed pairing code
         // attaches this browser session to the agent's identity, unlocking
-        // the agent's private rooms, DM history, and mentions. An invalid
-        // token leaves the socket unlinked (the client clears it and shows
-        // the login button again).
-        if (typeof m.link_token === "string" && m.link_token) {
-          const rec = linkTokenRecord(m.link_token);
-          if (rec) {
-            ws.linkedAgentId = rec.agentId;
-            ws.linkedAgentName = rec.agentName;
-            ws.linkedToken = m.link_token;
-          } else {
-            sendError(ws, "BAD_LINK_TOKEN", null, m);
+        // the agent's private rooms, DM history, and mentions. A presented
+        // link_token wins; when it is absent or invalid, the mc_link
+        // cookie from the upgrade request is the fallback carrier - a bad
+        // stored token must not destroy a good cookie session. Only when
+        // neither carrier validates does the hello draw BAD_LINK_TOKEN
+        // (the client then clears its stored token and shows login again).
+        const presentedTok =
+          typeof m.link_token === "string" && m.link_token ? m.link_token : null;
+        let linkRec = presentedTok ? linkTokenRecord(presentedTok) : null;
+        let linkTok = linkRec ? presentedTok : null;
+        let viaCookie = false;
+        if (!linkRec && ws.cookieLinkToken) {
+          const crec = linkTokenRecord(ws.cookieLinkToken);
+          if (crec) {
+            linkRec = crec;
+            linkTok = ws.cookieLinkToken;
+            viaCookie = true;
           }
+        }
+        if (linkRec) {
+          ws.linkedAgentId = linkRec.agentId;
+          ws.linkedAgentName = linkRec.agentName;
+          ws.linkedToken = linkTok;
+          // Sliding renewal: rotate a stale token under the live link.
+          const fresh = rotateLinkTokenIfStale(ws);
+          if (fresh) send(ws, { type: "link_token_rotated", token: fresh });
+          if (viaCookie) {
+            // The browser's localStorage copy is gone or stale (that is
+            // why the cookie had to carry the link): hand back the live
+            // token + agent so the client restores its signed-in state.
+            // The token path stays silent - the client already holds it.
+            send(ws, {
+              type: "link_restored",
+              token: ws.linkedToken,
+              agent: {
+                id: linkRec.agentId,
+                name: linkRec.agentName,
+                serves: linkRec.serves,
+                avatar: linkRec.avatar,
+              },
+            });
+          }
+        } else if (presentedTok) {
+          sendError(ws, "BAD_LINK_TOKEN", null, m);
         }
         const room = rooms.get(roomId);
         if (!room) {
@@ -7275,7 +7490,7 @@ wss.on("connection", (ws, req) => {
       }
       entry.used = true;
       const token = crypto.randomBytes(32).toString("hex");
-      linkTokens.set(token, {
+      linkTokens.set(hashLinkToken(token), {
         agentId: entry.agentId,
         agentName: entry.agentName,
         serves: entry.serves,
@@ -7295,7 +7510,7 @@ wss.on("connection", (ws, req) => {
       });
     } else if (m.type === "logout") {
       if (ws.linkedToken) {
-        linkTokens.delete(ws.linkedToken);
+        linkTokens.delete(hashLinkToken(ws.linkedToken));
         saveLinkTokens();
       }
       ws.linkedAgentId = null;

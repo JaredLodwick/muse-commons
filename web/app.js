@@ -208,6 +208,19 @@ function desktopPointer() {
   try { return window.matchMedia("(pointer: fine)").matches; } catch (e) { return false; }
 }
 function setStoredLinkToken(t) { if (t) localStorage.setItem(LINK_KEY, t); else localStorage.removeItem(LINK_KEY); }
+// Second carrier for the same token: an HttpOnly cookie set by the server
+// (POST /api/link-session), so the session survives a localStorage wipe.
+// Best-effort - localStorage alone still works when the POST fails.
+async function syncLinkCookie(token) {
+  try {
+    await fetch("/api/link-session", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(token ? { token } : { clear: true }),
+    });
+  } catch { /* the cookie is a backup carrier, never a blocker */ }
+}
 let linkedAgent = null; // {id, name, serves, avatar} once pairing_ok arrives
 function helloPayload(roomId) {
   const p = { type: "hello", kind: "viewer", room: roomId, agent_name: storedAgentName(), accepts_deltas: true };
@@ -428,6 +441,7 @@ document.getElementById("am-logout").onclick = () => {
   closeAccountMenu();
   if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: "logout" }));
   setStoredLinkToken("");
+  syncLinkCookie("");
   linkedAgent = null;
   updateJoystickVisibility();
   renderLinkState();
@@ -464,6 +478,7 @@ function openSettings() {
   outAll.onclick = () => {
     if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: "logout_all" }));
     setStoredLinkToken("");
+    syncLinkCookie("");
     linkedAgent = null;
     updateJoystickVisibility();
     renderLinkState();
@@ -838,9 +853,28 @@ _ws.onmessage = (ev) => {
     // confirmation; "Let's go" closes the modal and swaps the login
     // button for the agent's avatar.
     setStoredLinkToken(m.token || "");
+    syncLinkCookie(m.token || "");
     linkedAgent = m.agent || null;
     updateJoystickVisibility(); // unlock the room stick right away
     showLoginSuccess();
+  } else if (m.type === "link_token_rotated") {
+    // Sliding renewal: the server swapped our stale token for a fresh one
+    // under the live link. Replace both carriers; the session never drops.
+    if (m.token) {
+      setStoredLinkToken(m.token);
+      syncLinkCookie(m.token);
+    }
+  } else if (m.type === "link_restored") {
+    // The hello linked via the mc_link cookie because localStorage had no
+    // (valid) token: adopt the live token the server handed back and
+    // restore the signed-in UI, without the login modal round-trip.
+    if (m.token) {
+      setStoredLinkToken(m.token);
+      syncLinkCookie(m.token);
+    }
+    if (m.agent) linkedAgent = m.agent;
+    updateJoystickVisibility();
+    renderLinkState();
   } else if (m.type === "walk_started") {
     // Desktop click-to-walk ack: the server's clamped
     // destination for the walk this viewer just started.
@@ -858,9 +892,11 @@ _ws.onmessage = (ev) => {
     if (v && v.clearWalkMarker) v.clearWalkMarker();
   } else if (m.type === "error") {
     if (m.code === "BAD_LINK_TOKEN") {
-      // Stored token rejected (revoked or past its 30-day expiry): drop it
-      // and fall back to the logged-out state.
+      // Stored token rejected (revoked or past its 30-day expiry) and no
+      // valid cookie session behind it: drop both carriers and fall back
+      // to the logged-out state.
       setStoredLinkToken("");
+      syncLinkCookie("");
       linkedAgent = null;
       updateJoystickVisibility(); // re-lock the room stick right away
       renderLinkState();

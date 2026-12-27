@@ -308,32 +308,41 @@ async function main() {
   const okd = await sendAndWait(vd, { type: "redeem_pairing_code", code: code4 }, ["pairing_ok", "error"]);
   check("redeem for persistence test", okd.type === "pairing_ok", okd.code || okd.type);
   const tokD = okd.token;
+  const hashD = crypto.createHash("sha256").update(tokD).digest("hex");
   let saved = null;
   try { saved = JSON.parse(fs.readFileSync(LINK_FILE, "utf8")); } catch {}
-  const recD = saved && saved[tokD];
+  check("token file is v2 format", !!saved && saved.version === 2 && !!saved.tokens,
+    saved ? "version=" + saved.version : "unreadable");
+  const recD = saved && saved.tokens && saved.tokens[hashD];
   const skewMs = recD ? recD.expiresAt - Date.now() : -1;
-  check("token persisted with ~30-day expiry",
+  check("token persisted hashed with ~30-day expiry",
     !!recD && skewMs > 29 * 864e5 && skewMs < 31 * 864e5,
-    recD ? ("skew=" + Math.round(skewMs / 36e5) + "h") : "token not in file");
+    recD ? ("skew=" + Math.round(skewMs / 36e5) + "h") : "hash not in file");
+  check("raw token never touches the file",
+    !!saved && !JSON.stringify(saved).includes(tokD), "raw token found in file");
 
   await restartLobby();
   const re = await helloWithToken(tokD);
   check("token survives restart", re.ok && re.badTokenErrs === 0, "rejected after restart");
 
   // An expired token in the file is rejected and pruned.
-  let saved2 = {};
+  let saved2 = { version: 2, tokens: {} };
   try { saved2 = JSON.parse(fs.readFileSync(LINK_FILE, "utf8")); } catch {}
-  saved2["expired-test-token"] = {
+  if (!saved2.tokens) saved2 = { version: 2, tokens: {} };
+  const expiredRaw = "expired-test-token";
+  const expiredHash = crypto.createHash("sha256").update(expiredRaw).digest("hex");
+  saved2.tokens[expiredHash] = {
     agentId: "test-agent", agentName: "X", serves: "", avatar: null,
     createdAt: Date.now() - 864e5, expiresAt: Date.now() - 1000,
   };
   fs.writeFileSync(LINK_FILE, JSON.stringify(saved2));
   await restartLobby();
-  const rf = await helloWithToken("expired-test-token");
+  const rf = await helloWithToken(expiredRaw);
   check("expired token rejected", rf.ok && rf.badTokenErrs === 1, "not rejected");
   let saved3 = {};
   try { saved3 = JSON.parse(fs.readFileSync(LINK_FILE, "utf8")); } catch {}
-  check("expired token pruned from file", !saved3["expired-test-token"], "still present");
+  check("expired token pruned from file",
+    !(saved3.tokens && saved3.tokens[expiredHash]), "still present");
 
   for (const w of [agentWs, anonWs, viewerWs, viewer2, viewer3, viewer4, viewer5, viewer6, va, vb, vc, vd, re.w, rf.w]) {
     try { w.close(); } catch {}
