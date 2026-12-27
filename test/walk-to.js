@@ -297,7 +297,7 @@ async function main() {
     // plaza pathfinds around furniture and snaps a destination that
     // lands inside an obstacle to the nearest free cell - a relative
     // hop from wherever the muse happens to stand can land inside
-    // the central planter (its rect is 440,270..560,390), which
+    // the central planter (its rect is 467,297..533,363), which
     // would make "arrived at the requested point" the wrong thing
     // to assert. These points are clear of every plaza obstacle
     // (checked against PLAZA_RECTS / PLAZA_CIRCLES in lobby.js).
@@ -397,7 +397,7 @@ async function main() {
     //    needed, so that check could never retire the ring. The
     //    server's walk_arrived is now the only thing that has to
     //    fire, and it must name the actual stop point.
-    const snapDest = { x: 500, y: 330 }; // planter center (rect 440,270..560,390)
+    const snapDest = { x: 500, y: 330 }; // planter center (rect 467,297..533,363)
     // Drain the section-6 walk's arrival notice first, so the
     // count below is a clean baseline for the snapped walk.
     {

@@ -2800,25 +2800,38 @@ function replayMissed(ws, room, lastSeq) {
 // The plaza renders as a 3D restaurant (web/plaza3d.js); its furniture
 // footprints are mirrored here in server coordinates (1000x620) so the
 // movement sim walks AROUND the furniture instead of through it. KEEP
-// IN SYNC with the furniture placement in web/plaza3d.js: service
-// counter + pastry case at the back, banquettes right and back-left,
-// communal table left, olive-tree planter with benches at the center,
-// four round tables, potted palms in the corners.
+// IN SYNC with the furniture placement in web/plaza3d.js. The Cafe
+// renders its floor at 25 server px per world unit (4x the floor area
+// of the other rooms), so each piece's footprint here is its world
+// size x 25: service counter + pastry case at the back, banquettes
+// right and back-left, communal table left, olive-tree planter with
+// benches at the center, round-table clusters, the fireplace lounge
+// (back-right), the reading nook shelves + chairs (front-left), the
+// conservatory planters (front-right), potted palms in the corners.
 const PLAZA_RECTS = [
-  [320, 75, 680, 135], // service counter
-  [700, 85, 760, 125], // pastry case
-  [70, 45, 290, 170], // back-left banquette + its tables and chairs
-  [825, 140, 950, 360], // right banquette, back
-  [825, 390, 950, 590], // right banquette, front
-  [15, 210, 165, 470], // communal table + chairs
-  [440, 270, 560, 390], // olive-tree planter + surrounding benches
+  [408, 26, 592, 64], // service counter
+  [630, 35, 660, 55], // pastry case
+  [208, 15, 317, 82], // back-left banquette + its tables and chairs
+  [910, 103, 977, 217], // right banquette, back
+  [910, 295, 977, 398], // right banquette, front
+  [17, 220, 93, 350], // communal table + chairs
+  [467, 297, 533, 363], // olive-tree planter + surrounding benches
+  [780, 0, 945, 86], // fireplace lounge: breast, sofa, armchairs, coffee table
+  [0, 463, 15, 592], // reading-nook bookshelves on the left wall
+  [793, 590, 982, 613], // conservatory planter boxes along the front curb
 ];
 const PLAZA_CIRCLES = [
-  [220, 230, 78], [780, 230, 78], // round tables, chairs included
-  [230, 480, 78], [770, 480, 78],
-  [50, 50, 26], [950, 60, 26], // potted palms
-  [50, 570, 26], [950, 575, 26],
-  [420, 590, 26], [580, 590, 26],
+  [337, 185, 40], [663, 185, 40], // round tables, chairs included (main cluster)
+  [337, 435, 40], [663, 435, 40],
+  [800, 230, 40], [800, 395, 40], // round tables, second cluster
+  [807, 525, 40], [920, 500, 40], // conservatory two-seaters
+  [63, 490, 18], [63, 555, 18], // reading-nook armchairs
+  [63, 522, 9], // reading-nook side table
+  [35, 522, 6], // reading-nook floor lamp
+  [30, 30, 13], [970, 30, 20], // potted palms (back-right is r20: seals the corner pocket)
+  [30, 590, 13], [970, 590, 13],
+  [420, 595, 10], [580, 595, 10],
+  [772, 590, 10], // conservatory palm
 ];
 const PLAZA_CLEAR = 30; // obstacle inflation: agent body radius + margin
 const GRID_CELL = 20;

@@ -1,13 +1,21 @@
 // plaza3d.js — isometric 3D restaurant view for the plaza (Three.js, vendored).
 // Fixed dollhouse camera, procedural furniture, little Muse avatar characters.
 // Server world (1000x620, y-down) maps to floor units: 1 unit = 50px.
+// That shared mapping (serverToWorld below) is the contract every room
+// view uses. The Cafe itself renders at CAFE_PX = 1/25 instead (see
+// cafeToWorld inside createPlazaView): the same 1000x620 server space
+// spread over a 40 x 24.8 floor, so the room is 4x the floor area
+// while muses keep their world-unit size. Furniture footprints are
+// designed in server coordinates at this scale and mirrored in
+// PLAZA_RECTS / PLAZA_CIRCLES in server/lobby.js - keep them in sync.
 import * as THREE from "./three.module.min.js";
 
-const PX = 1 / 50; // server px -> world units
-const ROOM_W = 1000 * PX; // 20
-const ROOM_H = 620 * PX; // 12.4
-const HX = ROOM_W / 2; // 10
-const HZ = ROOM_H / 2; // 6.2
+const PX = 1 / 50; // server px -> world units (shared contract, other rooms)
+const CAFE_PX = 1 / 25; // server px -> world units in the Cafe view (4x floor)
+const ROOM_W = 1000 * CAFE_PX; // 40
+const ROOM_H = 620 * CAFE_PX; // 24.8
+const HX = ROOM_W / 2; // 20
+const HZ = ROOM_H / 2; // 12.4
 const WALL_H = 4.4;
 const WALL_T = 0.6;
 
@@ -755,6 +763,12 @@ export function createPlazaView(container, opts = {}) {
   const onFloor = opts.onFloor || (() => {});
   const walkTap = opts.walkTap || (() => false);
   const selfName = opts.selfName || (() => null);
+  // Server (x, y-down) -> Cafe world (x, z) at the Cafe's own render
+  // scale (CAFE_PX): the room is 4x the floor area of the shared
+  // 50px/unit mapping, which stays in force for every other room view.
+  function cafeToWorld(x, y) {
+    return { x: (x - 500) * CAFE_PX, z: (y - 310) * CAFE_PX };
+  }
   // opts.theme is accepted for compatibility but deliberately unused:
   // the scene's colors come from the time of day alone.
 
@@ -803,8 +817,9 @@ export function createPlazaView(container, opts = {}) {
     camera.aspect = aspect;
     const tanV = Math.tan(THREE.MathUtils.degToRad(FOV / 2));
     const tanH = tanV * aspect;
-    // Fit the room: ~23.5 wide including walls, ~16.5 of screen height.
-    return Math.max(23.5 / 2 / tanH, 16.5 / 2 / tanV) * 1.03;
+    // Fit the room: ~43.5 wide including walls, ~27 of screen height
+    // (the deeper floor's projected span plus the back wall's height).
+    return Math.max(43.5 / 2 / tanH, 27 / 2 / tanV) * 1.03;
   }
 
   // Lights: warm sun through the windows + hemisphere fill + ambient +
@@ -817,18 +832,18 @@ export function createPlazaView(container, opts = {}) {
   sun.position.set(-12, 16, 9); // streams in from the left windows
   sun.castShadow = true;
   sun.shadow.mapSize.set(2048, 2048);
-  sun.shadow.camera.left = -14;
-  sun.shadow.camera.right = 14;
-  sun.shadow.camera.top = 12;
-  sun.shadow.camera.bottom = -12;
+  sun.shadow.camera.left = -25;
+  sun.shadow.camera.right = 25;
+  sun.shadow.camera.top = 19;
+  sun.shadow.camera.bottom = -19;
   sun.shadow.camera.near = 2;
-  sun.shadow.camera.far = 50;
+  sun.shadow.camera.far = 70;
   sun.shadow.bias = -0.0004;
   sun.shadow.normalBias = 0.03;
   scene.add(sun);
   scene.add(sun.target);
   const tableLights = [];
-  for (const [lx, lz] of [[-4.6, 0], [4.6, 0], [0, 3.6]]) {
+  for (const [lx, lz] of [[-6.5, -5], [6.5, -5], [-6.5, 5], [6.5, 5], [0, 0.8]]) {
     const pl = new THREE.PointLight(0xffc98a, 12, 14, 1.8);
     pl.position.set(lx, 3.6, lz);
     scene.add(pl);
@@ -1027,7 +1042,7 @@ export function createPlazaView(container, opts = {}) {
     }
   });
   floorTex.wrapS = floorTex.wrapT = THREE.RepeatWrapping;
-  floorTex.repeat.set(3, 2);
+  floorTex.repeat.set(6, 4); // doubled with the floor: same tile size as before
   const floorMat = themeMat("floor", { map: floorTex, roughness: 0.95 });
   const floor = new THREE.Mesh(new THREE.PlaneGeometry(ROOM_W, ROOM_H), floorMat);
   floor.rotation.x = -Math.PI / 2;
@@ -1068,13 +1083,57 @@ export function createPlazaView(container, opts = {}) {
     }
   });
   const rug = new THREE.Mesh(
-    new THREE.PlaneGeometry(4.6, 4.6),
+    new THREE.PlaneGeometry(5.2, 5.2),
     themeMat("rug", { map: rugTex, roughness: 1 })
   );
   rug.rotation.x = -Math.PI / 2;
-  rug.position.set(0, 0.01, 0.4);
+  rug.position.set(0, 0.01, 0.8);
   rug.receiveShadow = true;
   room.add(rug);
+
+  // Section rugs: the same woven pattern as the central rug, tinted
+  // per section so each area of the bigger room reads as its own
+  // place. (base, lattice rgb, border hex, light rgb)
+  function sectionRugTex(base, dark, border, light) {
+    return makeCanvas(512, 512, (c, w, h) => {
+      c.fillStyle = base;
+      c.fillRect(0, 0, w, h);
+      c.strokeStyle = `rgba(${dark},.28)`;
+      c.lineWidth = 2;
+      const step = 42;
+      for (let x = -h; x < w + h; x += step) {
+        c.beginPath(); c.moveTo(x, 0); c.lineTo(x + h, h); c.stroke();
+        c.beginPath(); c.moveTo(x + h, 0); c.lineTo(x, h); c.stroke();
+      }
+      c.strokeStyle = border;
+      c.lineWidth = 10;
+      c.strokeRect(16, 16, w - 32, h - 32);
+      c.strokeStyle = `rgba(${light},.55)`;
+      c.lineWidth = 3;
+      c.strokeRect(34, 34, w - 68, h - 68);
+      c.strokeStyle = `rgba(${dark},.5)`;
+      c.lineWidth = 3;
+      c.strokeRect(48, 48, w - 96, h - 96);
+      c.fillStyle = `rgba(${dark},.8)`;
+      for (let i = 0; i < 12; i++) {
+        const a = (i / 12) * Math.PI * 2;
+        c.beginPath();
+        c.arc(w / 2 + Math.cos(a) * 168, h / 2 + Math.sin(a) * 168, 6, 0, 7);
+        c.fill();
+      }
+    });
+  }
+  function sectionRug(w, d, tex, x, z) {
+    const m = new THREE.Mesh(
+      new THREE.PlaneGeometry(w, d),
+      std(0xffffff, { map: tex, roughness: 1 })
+    );
+    m.rotation.x = -Math.PI / 2;
+    m.position.set(x, 0.012, z);
+    m.receiveShadow = true;
+    room.add(m);
+    return m;
+  }
 
   // Walls: tall back + sides, low dollhouse curb at the front.
   // Subtle plaster texture (near-white, so the theme color tints it).
@@ -1101,7 +1160,7 @@ export function createPlazaView(container, opts = {}) {
     }
   });
   plasterTex.wrapS = plasterTex.wrapT = THREE.RepeatWrapping;
-  plasterTex.repeat.set(3, 1);
+  plasterTex.repeat.set(6, 1); // doubled with the wall length: same grain density
   const wallMat = themeMat("wall", { map: plasterTex, roughness: 0.95 });
   const trimMat = themeMat("trim", { roughness: 0.8 });
   const archInMat = themeMat("archIn", { map: plasterTex, roughness: 0.95 });
@@ -1144,7 +1203,7 @@ export function createPlazaView(container, opts = {}) {
     g.position.set(x, 0, -HZ + 0.02);
     return g;
   }
-  room.add(archNiche(-6.4), archNiche(6.4));
+  room.add(archNiche(-8.5), archNiche(8.5));
 
   // Soft radial glow texture for the pools of sun on the floor.
   const glowTex = makeCanvas(128, 128, (c, w, h) => {
@@ -1168,7 +1227,7 @@ export function createPlazaView(container, opts = {}) {
   winShape.absarc(0, 0.35, 0.85, 0, Math.PI, false);
   winShape.lineTo(-0.85, -1.2);
   const winGeo = new THREE.ShapeGeometry(winShape, 20);
-  for (const wz of [-3.4, 0.2, 3.8]) {
+  for (const wz of [-9, -4.5, 0, 4.5]) {
     const g = new THREE.Group();
     const pane = new THREE.Mesh(winGeo, paneMat);
     pane.rotation.y = Math.PI / 2;
@@ -1230,7 +1289,7 @@ export function createPlazaView(container, opts = {}) {
     color: 0xffe9c4, emissive: 0xffc98a, emissiveIntensity: 1.2, roughness: 0.5,
   });
   const nicheLeafMat = std(0x5fa06a);
-  [-4.2, -1.4, 1.4, 4.2].forEach((sz, ni) => {
+  [-8.4, -2.8, 2.8, 8.4].forEach((sz, ni) => {
     const panel = new THREE.Mesh(new THREE.PlaneGeometry(0.95, 1.9), archInMat);
     panel.rotation.y = -Math.PI / 2;
     panel.position.set(HX - 0.02, 2.45, sz);
@@ -1336,7 +1395,7 @@ export function createPlazaView(container, opts = {}) {
   counter.add(dome);
   const cake = cyl(0.13, 0.13, 0.09, std(0xe8b7c2), -2.05, 1.24, 0.12, 12);
   counter.add(cake);
-  counter.position.set(0, 0, -4.1);
+  counter.position.set(0, 0, -10.6);
   room.add(counter);
 
   // Menu boards on the back wall above the counter.
@@ -1378,17 +1437,17 @@ export function createPlazaView(container, opts = {}) {
     new THREE.BoxGeometry(1.1, 0.5, 0.7),
     new THREE.MeshStandardMaterial({ color: 0xdcecff, transparent: true, opacity: 0.3, roughness: 0.1 })
   );
-  caseGlass.position.set(4.6, 1.45, -4.1);
+  caseGlass.position.set(5.8, 1.45, -10.6);
   room.add(caseGlass);
-  room.add(box(1.15, 0.08, 0.75, trimMat, 4.6, 1.19, -4.1));
+  room.add(box(1.15, 0.08, 0.75, trimMat, 5.8, 1.19, -10.6));
   const pastryMat = std(0xd9a05e);
   for (let i = 0; i < 6; i++) {
     const p = new THREE.Mesh(new THREE.SphereGeometry(0.09, 8, 6), pastryMat);
     p.scale.y = 0.55;
-    p.position.set(4.3 + (i % 3) * 0.3, 1.32, -4.25 + Math.floor(i / 3) * 0.28);
+    p.position.set(5.5 + (i % 3) * 0.3, 1.32, -10.75 + Math.floor(i / 3) * 0.28);
     room.add(p);
   }
-  room.add(box(1.1, 1.1, 0.7, std(0xb0764e), 4.6, 0.55, -4.1));
+  room.add(box(1.1, 1.1, 0.7, std(0xb0764e), 5.8, 0.55, -10.6));
 
   // Dining furniture: round tables, chairs, banquettes, place settings.
   const woodTex = makeCanvas(256, 256, (c, w, h) => {
@@ -1484,11 +1543,17 @@ export function createPlazaView(container, opts = {}) {
     return g;
   }
 
-  // Round tables dot the open floor; banquettes line the right wall.
-  room.add(roundTable(-5.6, -1.6, 4, 0.4));
-  room.add(roundTable(5.6, -1.6, 4, 0.1));
-  room.add(roundTable(-5.4, 3.4, 4, 0.7));
-  room.add(roundTable(5.4, 3.4, 4, 0.3));
+  // Round tables dot the open floor in clusters; banquettes line
+  // the right wall. Main cluster around the olive tree, a second
+  // cluster mid-right, and two-seaters in the conservatory corner.
+  room.add(roundTable(-6.5, -5, 4, 0.4));
+  room.add(roundTable(6.5, -5, 4, 0.1));
+  room.add(roundTable(-6.5, 5, 4, 0.7));
+  room.add(roundTable(6.5, 5, 4, 0.3));
+  room.add(roundTable(12, -3.2, 4, 0.5));
+  room.add(roundTable(12, 3.4, 4, 0.2));
+  room.add(roundTable(12.3, 8.6, 2, 0.3));
+  room.add(roundTable(16.8, 7.6, 2, 0.8));
 
   function banquette(x, z, w, rotY = 0) {
     const g = new THREE.Group();
@@ -1518,9 +1583,9 @@ export function createPlazaView(container, opts = {}) {
     g.rotation.y = rotY;
     return g;
   }
-  room.add(banquette(8.6, -1.2, 4.4, -Math.PI / 2));
-  room.add(banquette(8.6, 3.6, 4.0, -Math.PI / 2));
-  room.add(banquette(-6.4, -4.9, 4.2, 0));
+  room.add(banquette(18.6, -6, 4.4, -Math.PI / 2));
+  room.add(banquette(18.6, 1.5, 4.0, -Math.PI / 2));
+  room.add(banquette(-9.5, -11.3, 4.2, 0));
 
   // Long communal table on the left.
   function communalTable(x, z) {
@@ -1546,7 +1611,7 @@ export function createPlazaView(container, opts = {}) {
     g.position.set(x, 0, z);
     return g;
   }
-  room.add(communalTable(-8.2, 0.6));
+  room.add(communalTable(-17.8, -1));
 
   // Central olive tree in its planter, ringed by coral benches.
   const tree = new THREE.Group();
@@ -1595,7 +1660,7 @@ export function createPlazaView(container, opts = {}) {
     olive.position.set(ox, oy, oz);
     tree.add(olive);
   });
-  tree.position.set(0, 0, 0.4);
+  tree.position.set(0, 0, 0.8);
   room.add(tree);
 
   // Potted palms in the corners.
@@ -1616,14 +1681,179 @@ export function createPlazaView(container, opts = {}) {
     g.position.set(x, 0, z);
     return g;
   }
-  room.add(pottedPalm(-9.0, -5.2, 1.15));
-  room.add(pottedPalm(9.0, -5.0, 1.0));
-  room.add(pottedPalm(-9.0, 5.2, 0.9));
-  room.add(pottedPalm(9.0, 5.3, 1.1));
-  room.add(pottedPalm(-1.6, 5.6, 0.7));
-  room.add(pottedPalm(1.6, 5.6, 0.75));
+  room.add(pottedPalm(-18.8, -11.2, 1.15));
+  room.add(pottedPalm(18.8, -11.2, 1.0));
+  room.add(pottedPalm(-18.8, 11.2, 0.9));
+  room.add(pottedPalm(18.8, 11.2, 1.1));
+  room.add(pottedPalm(-3.2, 11.4, 0.7));
+  room.add(pottedPalm(3.2, 11.4, 0.75));
+  room.add(pottedPalm(10.9, 11.2, 0.65));
 
+  // --- The bigger room's new sections --------------------------------
+  // Armchair: cushioned seat, high back, rolled arms on short legs.
+  // Built facing +z (the back is at local -z), like the cafe chairs.
+  function armchair(x, z, yaw, mat) {
+    const g = new THREE.Group();
+    g.add(box(0.88, 0.34, 0.82, mat, 0, 0.3, 0));
+    g.add(box(0.78, 0.18, 0.72, cushionMat, 0, 0.55, 0.02));
+    g.add(box(0.88, 0.88, 0.24, mat, 0, 0.82, -0.31));
+    g.add(box(0.74, 0.58, 0.13, cushionMat, 0, 0.88, -0.17));
+    g.add(box(0.2, 0.3, 0.8, mat, -0.46, 0.62, 0));
+    g.add(box(0.2, 0.3, 0.8, mat, 0.46, 0.62, 0));
+    for (const [lx, lz] of [[-0.36, -0.3], [0.36, -0.3], [-0.36, 0.3], [0.36, 0.3]]) {
+      g.add(cyl(0.035, 0.035, 0.14, chairMat, lx, 0.07, lz, 6));
+    }
+    g.position.set(x, 0, z);
+    g.rotation.y = yaw;
+    return g;
+  }
 
+  // Two-seat sofa in sage, coral cushions, facing +z.
+  function sofa(x, z, yaw) {
+    const g = new THREE.Group();
+    const mat = std(0x7d8f6d, { roughness: 0.95 });
+    g.add(box(3.1, 0.52, 1.05, mat, 0, 0.36, 0));
+    g.add(box(3.1, 0.9, 0.26, mat, 0, 0.95, -0.42));
+    for (const sx of [-0.74, 0.74]) {
+      g.add(box(1.38, 0.2, 0.88, cushionMat, sx, 0.7, 0.04));
+      const back = box(1.38, 0.56, 0.15, cushionMat, sx, 1.0, -0.24);
+      back.rotation.x = -0.12;
+      g.add(back);
+    }
+    g.add(box(0.28, 0.4, 1.05, mat, -1.44, 0.8, 0));
+    g.add(box(0.28, 0.4, 1.05, mat, 1.44, 0.8, 0));
+    g.position.set(x, 0, z);
+    g.rotation.y = yaw;
+    return g;
+  }
+
+  // Fireplace lounge, back-right corner: chimney breast on the back
+  // wall with a lit firebox, mantel dressing, and a sofa + armchairs
+  // around a coffee table on a deep rust rug. The fire gets its own
+  // warm point light, flickered in the frame loop.
+  let fireLight = null;
+  const fp = new THREE.Group();
+  fp.add(box(3.6, WALL_H, 0.75, wallMat, 0, WALL_H / 2, 0.37));
+  fp.add(box(1.6, 1.05, 0.6, std(0x2e2622, { roughness: 1 }), 0, 0.55, 0.45));
+  const logMat = std(0x4a3423, { roughness: 1 });
+  const log1 = cyl(0.07, 0.07, 0.85, logMat, 0, 0.16, 0.5, 8);
+  log1.rotation.z = Math.PI / 2;
+  fp.add(log1);
+  const log2 = cyl(0.06, 0.06, 0.7, logMat, 0.05, 0.3, 0.48, 8);
+  log2.rotation.z = Math.PI / 2;
+  log2.rotation.y = 0.4;
+  fp.add(log2);
+  const fireMat = new THREE.MeshStandardMaterial({
+    color: 0xffa040, emissive: 0xff7a26, emissiveIntensity: 2.4, roughness: 0.6,
+  });
+  for (const [fx, fs] of [[-0.26, 0.8], [0, 1.15], [0.26, 0.9]]) {
+    const flame = new THREE.Mesh(new THREE.ConeGeometry(0.17 * fs, 0.55 * fs, 10), fireMat);
+    flame.position.set(fx, 0.3 + 0.27 * fs, 0.5);
+    fp.add(flame);
+  }
+  fp.add(box(4.0, 0.12, 0.95, trimMat, 0, 1.32, 0.45));
+  fp.add(box(3.8, 0.07, 1.25, trimMat, 0, 0.035, 0.8, false));
+  fp.add(cyl(0.045, 0.045, 0.2, std(0xf3e8d2), -1.5, 1.48, 0.45, 8));
+  fp.add(cyl(0.045, 0.045, 0.14, std(0xf3e8d2), 1.5, 1.45, 0.45, 8));
+  fp.add(box(1.42, 1.0, 0.05, trimMat, 0, 2.55, 0.78, false));
+  const fpArt = new THREE.Mesh(new THREE.PlaneGeometry(1.3, 0.88), std(0xd9b98a, { roughness: 0.9 }));
+  fpArt.position.set(0, 2.55, 0.81);
+  fp.add(fpArt);
+  fireLight = new THREE.PointLight(0xff9040, 7, 8, 2);
+  fireLight.position.set(0, 0.85, 1.25);
+  fp.add(fireLight);
+  fp.position.set(14.5, 0, -HZ);
+  room.add(fp);
+  room.add(sofa(14.5, -9.6, Math.PI));
+  const fireChairMat = std(0xa8663f, { roughness: 0.95 });
+  room.add(armchair(11.9, -10.1, Math.PI - 0.5, fireChairMat));
+  room.add(armchair(17.1, -10.1, Math.PI + 0.5, fireChairMat));
+  const coffeeTable = new THREE.Group();
+  coffeeTable.add(box(1.7, 0.08, 0.85, tableTopMat, 0, 0.44, 0));
+  for (const [lx, lz] of [[-0.72, -0.32], [0.72, -0.32], [-0.72, 0.32], [0.72, 0.32]]) {
+    coffeeTable.add(box(0.09, 0.42, 0.09, chairMat, lx, 0.21, lz));
+  }
+  coffeeTable.add(box(0.5, 0.05, 0.36, std(0x7a4a6e), -0.3, 0.51, 0, false));
+  coffeeTable.add(box(0.42, 0.04, 0.3, std(0x51683f), -0.28, 0.56, 0.01, false));
+  const ctCup = new THREE.Mesh(cupGeo, plateMat);
+  ctCup.position.set(0.45, 0.53, 0.1);
+  coffeeTable.add(ctCup);
+  coffeeTable.position.set(14.5, 0, -10.3);
+  room.add(coffeeTable);
+  sectionRug(5.6, 3.8, sectionRugTex("#a85f43", "110,52,32", "#7c4433", "250,225,195"), 14.5, -10.2);
+
+  // Reading nook, front-left: two bookshelves on the left wall, a
+  // pair of sage armchairs, a side table with a book stack, and a
+  // floor lamp with a glowing shade.
+  function bookshelf(x, z, rotY) {
+    const g = new THREE.Group();
+    const frame = std(0x8a6742, { roughness: 0.85 });
+    g.add(box(0.08, 2.6, 0.42, frame, -1.16, 1.3, 0));
+    g.add(box(0.08, 2.6, 0.42, frame, 1.16, 1.3, 0));
+    g.add(box(2.4, 2.6, 0.05, frame, 0, 1.3, -0.19));
+    g.add(box(2.4, 0.09, 0.46, frame, 0, 2.64, 0));
+    g.add(box(2.4, 0.09, 0.46, frame, 0, 0.05, 0));
+    const bookMats = [0xa34a38, 0x51683f, 0x38618c, 0xc9a24a, 0x7a4a6e, 0xb0764e, 0x4f7a72, 0xd9c9a8]
+      .map((col) => std(col, { roughness: 0.9 }));
+    for (let s = 0; s < 4; s++) {
+      const sy = 0.32 + s * 0.58;
+      g.add(box(2.24, 0.06, 0.38, frame, 0, sy, 0));
+      let bx = -1.05;
+      let bi = s * 5;
+      while (bx < 0.95) {
+        const bw = 0.09 + ((bi * 37) % 10) * 0.008;
+        const bh = 0.34 + ((bi * 53) % 10) * 0.016;
+        if (bi % 9 === 4) { bx += 0.14; bi++; continue; } // a gap in the row
+        const book = box(bw, bh, 0.26, bookMats[bi % bookMats.length], bx + bw / 2, sy + 0.03 + bh / 2, 0.02, false);
+        if (bi % 11 === 7) book.rotation.z = 0.16; // the occasional leaning book
+        g.add(book);
+        bx += bw + 0.012;
+        bi++;
+      }
+    }
+    g.position.set(x, 0, z);
+    g.rotation.y = rotY;
+    return g;
+  }
+  room.add(bookshelf(-19.72, 7.4, Math.PI / 2));
+  room.add(bookshelf(-19.72, 10.0, Math.PI / 2));
+  const readChairMat = std(0x93a07c, { roughness: 0.95 });
+  room.add(armchair(-17.5, 7.2, Math.PI / 2 + 0.3, readChairMat));
+  room.add(armchair(-17.5, 9.8, Math.PI / 2 - 0.3, readChairMat));
+  const sideTable = new THREE.Group();
+  sideTable.add(cyl(0.34, 0.34, 0.05, tableTopMat, 0, 0.56, 0, 16));
+  sideTable.add(cyl(0.04, 0.04, 0.54, chairMat, 0, 0.28, 0, 8));
+  sideTable.add(cyl(0.2, 0.24, 0.04, chairMat, 0, 0.02, 0, 12));
+  sideTable.add(box(0.4, 0.05, 0.3, std(0x38618c), 0.02, 0.61, 0, false));
+  sideTable.add(box(0.34, 0.04, 0.26, std(0xc9a24a), 0, 0.66, 0.01, false));
+  sideTable.position.set(-17.5, 0, 8.5);
+  room.add(sideTable);
+  const lamp = new THREE.Group();
+  lamp.add(cyl(0.16, 0.18, 0.04, brassMat, 0, 0.02, 0, 12));
+  lamp.add(cyl(0.03, 0.03, 1.5, brassMat, 0, 0.77, 0, 8));
+  const lampShade = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.21, 0.29, 0.32, 14, 1, true), sconceMat
+  );
+  lampShade.position.y = 1.58;
+  lamp.add(lampShade);
+  lamp.position.set(-18.6, 0, 8.5);
+  room.add(lamp);
+  sectionRug(3.8, 3.6, sectionRugTex("#a8b08a", "90,105,60", "#77854f", "245,248,230"), -17.4, 8.5);
+
+  // Conservatory corner along the front-right curb: planter boxes
+  // with shrubs under the two-seater tables, on a pale jute rug.
+  for (const px of [13.5, 17.5]) {
+    room.add(box(3.4, 0.52, 0.72, planterMat, px, 0.26, 11.68));
+    room.add(box(3.2, 0.08, 0.55, std(0x4a3423), px, 0.55, 11.68, false));
+    for (let i = 0; i < 4; i++) {
+      const shrub = new THREE.Mesh(crownGeo, crownMats[(i + (px > 15 ? 1 : 0)) % 4]);
+      shrub.position.set(px - 1.2 + i * 0.8, 0.88, 11.68);
+      shrub.scale.set(0.5, 0.42, 0.5);
+      shrub.castShadow = true;
+      room.add(shrub);
+    }
+  }
+  sectionRug(6.4, 4.6, sectionRugTex("#d3ba8f", "150,120,75", "#a8895a", "255,246,225"), 14.6, 8.3);
 
   // Muse avatars come from the shared rig above
   // (buildMuseAvatar); only the talking-ring color is local.
@@ -1700,7 +1930,7 @@ export function createPlazaView(container, opts = {}) {
       if (!key) continue;
       seen.add(key);
       let av = avatars.get(key);
-      const w = serverToWorld(a.x || 500, a.y || 310);
+      const w = cafeToWorld(a.x || 500, a.y || 310);
       if (!av) {
         const parts = buildAvatar(a);
         parts.group.position.set(w.x, 0, w.z);
@@ -1889,8 +2119,8 @@ export function createPlazaView(container, opts = {}) {
       updateCamera();
       return;
     }
-    camTarget.x = Math.max(-8, Math.min(8, camTarget.x));
-    camTarget.z = Math.max(-6, Math.min(6, camTarget.z));
+    camTarget.x = Math.max(-16, Math.min(16, camTarget.x));
+    camTarget.z = Math.max(-10.5, Math.min(10.5, camTarget.z));
     camTarget.y = 0;
     updateCamera();
   }
@@ -1904,7 +2134,7 @@ export function createPlazaView(container, opts = {}) {
     updateCamera();
   }
   function focusOn(serverX, serverY, zoom = 1.9) {
-    const w = serverToWorld(serverX, serverY);
+    const w = cafeToWorld(serverX, serverY);
     focusGoal = { x: w.x, z: w.z, zoom, yaw: camYaw };
   }
   // Character tap-actions support (app.js): project an agent to
@@ -1964,7 +2194,7 @@ export function createPlazaView(container, opts = {}) {
     walkMark = { x: wx, z: wz, name: name || null, t0: performance.now(), holdMs, fade: 0 };
   }
   function showWalkMarker(serverX, serverY) {
-    const w = serverToWorld(serverX, serverY);
+    const w = cafeToWorld(serverX, serverY);
     showWalkMark(w.x, w.z, selfName(), 20000);
   }
   // The server says the walk has ended: fade the ring now.
@@ -2003,8 +2233,8 @@ export function createPlazaView(container, opts = {}) {
   function floorSpotAt(clientX, clientY) {
     const g = groundPointAt(clientX, clientY);
     if (!g) return null;
-    const sx = Math.round(g.x / PX + 500);
-    const sy = Math.round(g.z / PX + 310);
+    const sx = Math.round(g.x / CAFE_PX + 500);
+    const sy = Math.round(g.z / CAFE_PX + 310);
     if (sx >= 20 && sx <= 980 && sy >= 20 && sy <= 600) return { x: sx, y: sy, world: { x: g.x, z: g.z } };
     return null;
   }
@@ -2238,6 +2468,9 @@ export function createPlazaView(container, opts = {}) {
     if (!REDUCED_MOTION) {
       const fl = 0.9 + 0.06 * Math.sin(t * 2.1) + 0.04 * Math.sin(t * 5.7);
       for (const pl of tableLights) pl.intensity = poolBase * fl;
+      if (fireLight) {
+        fireLight.intensity = 7 + Math.sin(t * 11) * 1.3 + Math.sin(t * 23.7) * 0.9;
+      }
       if (focusRing.visible) {
         const pr = (performance.now() / 1200) % 1;
         focusRing.material.opacity = (0.45 + 0.4 * (1 - pr)) * walkMarkFade();
