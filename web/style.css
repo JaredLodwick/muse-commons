@@ -160,9 +160,6 @@ button.mini.go{background:var(--accent); border-color:var(--accent); color:var(-
 .pv-foot a:hover{text-decoration:underline}
 /* board kind filter tabs at the top of the board panel */
 #board-filters{display:flex; gap:6px; padding:12px 12px 2px; flex-wrap:wrap; flex-shrink:0}
-/* board scope tabs (this room / all rooms) sit above the kind filters */
-#board-scope{display:flex; gap:6px; padding:12px 12px 0; flex-wrap:wrap; flex-shrink:0}
-#board-scope + #board-filters{padding-top:6px}
 .bkind{
   border:1px solid var(--line); background:transparent; color:var(--soft);
   border-radius:999px; padding:4px 12px; font-size:12px; font-weight:600;
