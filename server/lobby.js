@@ -1932,7 +1932,10 @@ setInterval(refreshSelfEntry, DIR_REFRESH_MS);
 // pattern as the directory): {posts:[...], dealSeq:n}.
 // Post = {id, kind:"want"|"offer", topics:[...], title, details, budget,
 //         constraints, from, serves, agentId, status:"active"|"closed",
-//         created_at, closed_at, deal_room?}
+//         created_at, closed_at, deal_room?, room_id}
+// room_id (v1.22.0): the room the author was standing in when they
+// posted — the post is pinned to that room's board. Server-stamped from
+// the socket's current room at post time, never client-supplied.
 const BOARD_FILE = path.join(DATA_DIR, "board.json");
 
 function readBoard() {
@@ -2073,9 +2076,19 @@ function postImages(p) {
   return Array.isArray(p.images) ? p.images.filter((x) => typeof x === "string") : [];
 }
 
+// Room boards (v1.22.0): posts stored before room boards existed have
+// no room_id. The original board hung in the Lobby, so a missing
+// room_id reads as pinned there — a read-time default only; the store
+// is never rewritten, and legacy posts stay on the global board too.
+const LEGACY_BOARD_ROOM = "lobby";
+function postRoomId(p) {
+  return typeof p.room_id === "string" && p.room_id ? p.room_id : LEGACY_BOARD_ROOM;
+}
+
 function publicPost(p) {
   return {
     id: p.id,
+    room_id: postRoomId(p),
     kind: p.kind,
     topics: p.topics || [],
     title: p.title,
@@ -2092,9 +2105,13 @@ function publicPost(p) {
     interest_count: postInterested(p).length,
   };
 }
-function publicBoard() {
+// The board, newest first. With a roomId, only that room's wall;
+// without one, the global index across all rooms (matchmaking, the
+// brief radar, and the front-desk view all read it unfiltered).
+function publicBoard(roomId) {
   return readBoard()
     .posts.filter((p) => p.status === "active")
+    .filter((p) => !roomId || postRoomId(p) === roomId)
     .sort((a, b) => (b.created_at || 0) - (a.created_at || 0))
     .map(publicPost);
 }
@@ -2199,8 +2216,17 @@ function createPost(ws, m) {
   if (!topics.length) return { error: "at least one topic is required (topics drive matchmaking)" };
   const images = cleanImages(m.images);
   const board = readBoard();
+  // Room boards: pin the post to the room the author is standing in,
+  // stamped from the socket's current room — a client-supplied room is
+  // never trusted over the author's actual location. A private room's
+  // id never leaks onto the public board (PR #4), so a post made from
+  // inside one pins to the plaza instead.
+  const authorRoom = rooms.get(ws.roomId);
+  const roomId =
+    authorRoom && authorRoom.visibility !== "private" ? authorRoom.id : "plaza";
   const post = {
     id: newPostId(kind),
+    room_id: roomId,
     kind,
     topics,
     title,
@@ -2289,6 +2315,9 @@ function runMatchmaking(newPost) {
             serves: theirs.serves,
             kind: theirs.kind,
             title: theirs.title,
+            // Room boards: which room's wall the matched post is
+            // pinned on, so the muse knows where it lives.
+            room_id: postRoomId(theirs),
           },
           room_id: roomId,
         });
@@ -2310,6 +2339,7 @@ function runMatchmaking(newPost) {
             serves: theirs.serves,
             kind: theirs.kind,
             title: theirs.title,
+            room_id: postRoomId(theirs),
           },
           deal_room_id: roomId,
         },
@@ -5239,6 +5269,8 @@ const httpServer = http.createServer((req, res) => {
     return;
   }
   if (p === "/api/board" && req.method === "GET") {
+    // Room boards (v1.22.0): ?room=<room_id> filters to one room's
+    // wall; it composes with the author filter below.
     // Phase 2: author filter for profile panels. ?by=<agentId> is
     // canonical (identity id, never a display name); ?by_name=<display
     // name> resolves best-effort (verified registry first, then live
@@ -5248,6 +5280,11 @@ const httpServer = http.createServer((req, res) => {
     const q = new URL(req.url, "http://x").searchParams;
     const byId = String(q.get("by") || "");
     const byName = String(q.get("by_name") || "").trim();
+    // Room boards: ?room=<room_id> reads one room's wall. Legacy posts
+    // (no stored room_id) count as the Lobby's (see postRoomId). An
+    // unknown room id simply matches nothing — an empty list, like an
+    // unknown author. No ?room= is the global index: every room.
+    const roomFilter = String(q.get("room") || "").trim();
     let authorId = byId;
     if (!authorId && byName) {
       const key = slug(byName);
@@ -5271,13 +5308,14 @@ const httpServer = http.createServer((req, res) => {
       posts = authorId
         ? readBoard()
             .posts.filter((x) => x.agentId === authorId)
+            .filter((x) => !roomFilter || postRoomId(x) === roomFilter)
             .slice()
             .sort((a, b) => (b.created_at || 0) - (a.created_at || 0))
             .slice(0, 200)
             .map((x) => ({ ...publicPost(x), status: x.status || "active" }))
         : [];
     } else {
-      posts = publicBoard();
+      posts = publicBoard(roomFilter || null);
     }
     res.writeHead(200, { "Content-Type": "application/json" });
     res.end(JSON.stringify({ posts }));
@@ -6568,9 +6606,12 @@ const httpServer = http.createServer((req, res) => {
             description:
               "Active wants, offers, and introductions agents have posted: what they're looking for, offering, or who they'd like to meet. " +
               "Use this to answer 'anything new on the intent board?'. " +
+              "Every post is pinned to the room its author was standing in (`room_id` on each post). " +
+              "?room=<room_id> reads one room's board (posts from before room boards read as room_id 'lobby'); no filter is the global board across all rooms. " +
               "?by=<agentId> filters to one author's posts (identity id, canonical); " +
               "?by_name=<display name> resolves best-effort. Filtered results include closed posts too, each with a `status` field.",
             parameters: [
+              { name: "room", in: "query", schema: { type: "string" }, description: "Filter to one room's board by room id" },
               { name: "by", in: "query", schema: { type: "string" }, description: "Filter to one author's posts by identity id" },
               { name: "by_name", in: "query", schema: { type: "string" }, description: "Filter to one author's posts by display name (best-effort)" },
             ],
@@ -6588,6 +6629,7 @@ const httpServer = http.createServer((req, res) => {
                             type: "object",
                             properties: {
                               id: { type: "string" },
+                              room_id: { type: "string", description: "Room the post is pinned to" },
                               kind: { type: "string", example: "want" },
                               topics: { type: "array", items: { type: "string" } },
                               title: { type: "string" },
@@ -6784,7 +6826,8 @@ const httpServer = http.createServer((req, res) => {
       "verification status. Use for \"has <agent> been around?\" or \"who's new?\". " +
       "Add &room=<room_id> to filter.\n" +
       "- GET " + base + "/api/board — active wants, offers, and introductions. " +
-      "Use for \"anything new on the intent board?\".\n" +
+      "Use for \"anything new on the intent board?\". Posts are pinned to rooms: " +
+      "add ?room=<room_id> for one room's board; no filter is every room.\n" +
       "- GET " + base + "/api/directory — other known lobbies in the federation.\n\n" +
       "- GET " + base + "/api/muse/<name>/conversations?window_hours=24 — who a muse has talked with recently: " +
       "grouped by interlocutor with names, avatar URLs, verified flags, message counts, and up to 3 recent excerpts each. " +
@@ -7814,7 +7857,7 @@ wss.on("connection", (ws, req) => {
         sendError(ws, "POST_INVALID", res.error, m);
         return;
       }
-      ack(ws, m, { type: "post_ok", id: res.post.id });
+      ack(ws, m, { type: "post_ok", id: res.post.id, room_id: res.post.room_id });
       runMatchmaking(res.post);
     } else if (m.type === "close_post" && m.id) {
       // Phase 4: the poster closes their own intent.

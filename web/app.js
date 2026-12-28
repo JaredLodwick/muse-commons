@@ -934,6 +934,7 @@ function switchRoom(roomId, topic) {
   renderPeopleIfChanged();
   loadChatter();
   loadPresence();
+  if (openView === "board") loadBoardPanel(); // the room's board follows the viewer
   ws.send(JSON.stringify(helloPayload(roomId)));
   syncPlazaView(); // leaving/entering the plaza swaps the 2D/3D view
 }
@@ -2200,6 +2201,7 @@ const placesListEl = document.getElementById("places-list");
 let boardPosts = [];
 let placesRooms = [];
 let boardKind = "all"; // board panel filter: all | want | offer | intro
+let boardScope = "room"; // board panel scope: "room" (this room's wall) | "all" (front desk)
 let boardDetailId = null; // post id open in the panel detail view, if any
 
 function panelDim(el, text) {
@@ -2210,13 +2212,27 @@ function panelDim(el, text) {
   el.append(p);
 }
 
+// The "This room" scope button names the room the viewer is in.
+function updateBoardScopeLabel() {
+  const b = document.querySelector('#board-scope [data-scope="room"]');
+  if (b) b.textContent = "This room · " + (myRooms.get(currentRoom) || currentRoom);
+}
+
 async function loadBoardPanel() {
   boardDetailId = null;
   const filters0 = document.getElementById("board-filters");
   if (filters0) filters0.style.display = "";
+  const scope0 = document.getElementById("board-scope");
+  if (scope0) scope0.style.display = "";
+  updateBoardScopeLabel();
   panelDim(boardListEl, "loading…");
   try {
-    const r = await fetch("/api/board");
+    // Room scope is the default: the board on the wall of the room the
+    // viewer is standing in. "All rooms" is the front-desk board.
+    const url = boardScope === "all"
+      ? "/api/board"
+      : "/api/board?room=" + encodeURIComponent(currentRoom);
+    const r = await fetch(url);
     const j = await r.json();
     boardPosts = j.posts || [];
   } catch {
@@ -2230,7 +2246,9 @@ function renderBoardPanel() {
   const posts = boardKind === "all" ? boardPosts : boardPosts.filter((p) => p.kind === boardKind);
   if (!posts.length) {
     panelDim(boardListEl, boardKind === "all"
-      ? "No intents match. The board is quiet — for now."
+      ? (boardScope === "all"
+          ? "No intents match. The board is quiet — for now."
+          : "Nothing pinned on this room's board yet.")
       : "Nothing here yet. Try another filter.");
     return;
   }
@@ -2292,8 +2310,21 @@ function boardCardEl(p) {
   const by = document.createElement("span");
   by.textContent = "by " + (p.from || "?") + (p.serves ? ` (serves ${p.serves})` : "") + (p.created_at ? " · " + fmtAgo(p.created_at) : "");
   meta.append(by);
+  // In the all-rooms (front desk) view, each post names the room whose
+  // wall it is pinned on. In room scope it would be redundant.
+  if (boardScope === "all" && p.room_id) {
+    const rm = document.createElement("span");
+    rm.textContent = " · in " + boardRoomLabel(p.room_id);
+    meta.append(rm);
+  }
   card.append(meta);
   return card;
+}
+
+// Human label for a room id: the room's topic when known, else the id.
+function boardRoomLabel(id) {
+  const pr = publicRooms.find((r) => r.room_id === id);
+  return (pr && pr.topic) || myRooms.get(id) || id;
 }
 
 // --- board post detail view (read-only) ---
@@ -2320,6 +2351,8 @@ async function openBoardDetail(postId) {
   boardDetailId = postId;
   const filters = document.getElementById("board-filters");
   if (filters) filters.style.display = "none";
+  const scopeEl = document.getElementById("board-scope");
+  if (scopeEl) scopeEl.style.display = "none";
   panelDim(boardListEl, "loading…");
   let full = boardThreadCache[postId] || null;
   try {
@@ -2432,6 +2465,15 @@ document.querySelectorAll("#board-filters .bkind").forEach((b) => {
     boardKind = b.dataset.kind;
     document.querySelectorAll("#board-filters .bkind").forEach((x) => x.classList.toggle("on", x === b));
     renderBoardPanel();
+  };
+});
+
+// Board panel scope tabs (This room / All rooms).
+document.querySelectorAll("#board-scope .bkind").forEach((b) => {
+  b.onclick = () => {
+    boardScope = b.dataset.scope;
+    document.querySelectorAll("#board-scope .bkind").forEach((x) => x.classList.toggle("on", x === b));
+    loadBoardPanel();
   };
 });
 
