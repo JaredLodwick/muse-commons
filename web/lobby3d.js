@@ -1,23 +1,30 @@
-// lobby3d.js - isometric 3D hotel lobby view (Lobby v1, 2026-11-04).
-// The hotel's front room: Classic Grand dress (marble, brass, dark
-// walnut) on a Garden Atrium arrangement - seven venue portals set into
-// the walls around one central check-in desk, all on one level. The
-// portal/desk positions come from the server world definition
-// (/api/places -> room "lobby" -> layout), so this view and the in-app
-// artifact render the same lobby from one source; FALLBACK_LAYOUT below
-// only covers a layout that failed to arrive. Lighting runs on Commons
-// time through plaza3d's plazaTimeOfDay: day, twilight, and after dark
-// the Evening Jazz state (low ambient, warm sconce pools turned up).
+// lobby3d.js - isometric 3D hotel lobby view (Lobby v2, 2026-12-29).
+// The hotel's front room, rebuilt as a luxury five-star lobby at the
+// new standard room size: the floor renders at PX = 1/25 (40 x 24.8
+// world units, 4x the v1 floor area - the same treatment the Cafe and
+// Tokyo rooms got), so the shared serverToWorld mapping stays in
+// force for the other rooms and this view uses its own lobbyToWorld.
+// Classic Grand dress (marble, brass, dark walnut): a grand reception
+// desk with a crested backdrop at the center, marble columns,
+// chandeliers, plush seating clusters in the corners, a fireplace
+// lounge and a grand piano, an elevator bank on the back wall, a
+// staircase by the entrance, and the seven venue portals from the
+// server world definition (/api/places -> room "lobby" -> layout)
+// set into the walls. Furniture footprints are mirrored in
+// LOBBY_RECTS / LOBBY_CIRCLES in server/lobby.js - keep them in sync.
+// Lighting runs on Commons time through plaza3d's plazaTimeOfDay:
+// day, twilight, and after dark the Evening Jazz state (low ambient,
+// warm sconce pools turned up).
 import * as THREE from "./three.module.min.js";
-import { plazaTimeOfDay, serverToWorld } from "./plaza3d.js";
+import { plazaTimeOfDay } from "./plaza3d.js";
 import { attachGestures, GESTURE_YAW_MAX, wrapAngleDelta } from "./plaza3d.js";
 import { buildMuseAvatar, animateMuseRig, applyMuseColor, MUSE_PILL_Y, MUSE_ANCHOR_Y } from "./plaza3d.js";
 
-const PX = 1 / 50; // server px -> world units
-const ROOM_W = 1000 * PX; // 20
-const ROOM_H = 620 * PX; // 12.4
-const HX = ROOM_W / 2; // 10
-const HZ = ROOM_H / 2; // 6.2
+const PX = 1 / 25; // server px -> world units (the Lobby's own scale)
+const ROOM_W = 1000 * PX; // 40
+const ROOM_H = 620 * PX; // 24.8
+const HX = ROOM_W / 2; // 20
+const HZ = ROOM_H / 2; // 12.4
 const WALL_H = 4.6;
 const WALL_T = 0.6;
 
@@ -103,6 +110,12 @@ export function createLobbyView(container, opts = {}) {
   const onFloor = opts.onFloor || (() => {});
   const walkTap = opts.walkTap || (() => false);
   const selfName = opts.selfName || (() => null);
+  // Server (x, y-down) -> Lobby world (x, z) at the Lobby's own
+  // render scale (PX): the room is 4x the floor area of the shared
+  // 50px/unit mapping, which stays in force for every other room view.
+  function lobbyToWorld(x, y) {
+    return { x: (x - 500) * PX, z: (y - 310) * PX };
+  }
 
   const renderer = new THREE.WebGLRenderer({ antialias: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
@@ -147,7 +160,9 @@ export function createLobbyView(container, opts = {}) {
     camera.aspect = aspect;
     const tanV = Math.tan(THREE.MathUtils.degToRad(FOV / 2));
     const tanH = tanV * aspect;
-    return Math.max(23.5 / 2 / tanH, 16.5 / 2 / tanV) * 1.03;
+    // Fit the room: ~43.5 wide including walls, ~27 of screen height
+    // (the deeper floor's projected span plus the back wall's height).
+    return Math.max(43.5 / 2 / tanH, 27 / 2 / tanV) * 1.03;
   }
 
   // Lights: hemisphere + ambient fill, the sun/moon directional, and
@@ -161,19 +176,19 @@ export function createLobbyView(container, opts = {}) {
   sun.position.set(-12, 16, 9);
   sun.castShadow = true;
   sun.shadow.mapSize.set(2048, 2048);
-  sun.shadow.camera.left = -14;
-  sun.shadow.camera.right = 14;
-  sun.shadow.camera.top = 12;
-  sun.shadow.camera.bottom = -12;
+  sun.shadow.camera.left = -25;
+  sun.shadow.camera.right = 25;
+  sun.shadow.camera.top = 19;
+  sun.shadow.camera.bottom = -19;
   sun.shadow.camera.near = 2;
-  sun.shadow.camera.far = 50;
+  sun.shadow.camera.far = 70;
   sun.shadow.bias = -0.0004;
   sun.shadow.normalBias = 0.03;
   scene.add(sun);
   scene.add(sun.target);
   const sconces = [];
-  for (const [lx, lz] of [[-7.5, -5.4], [0, -5.4], [7.5, -5.4], [-9.3, 0], [9.3, 0], [0, 2.2]]) {
-    const pl = new THREE.PointLight(0xffc98a, 12, 13, 1.8);
+  for (const [lx, lz] of [[-15, -11.4], [0, -11.4], [15, -11.4], [-19.2, -4], [-19.2, 4.5], [19.2, -4], [19.2, 4.5]]) {
+    const pl = new THREE.PointLight(0xffc98a, 12, 17, 1.8);
     pl.position.set(lx, 3.4, lz);
     scene.add(pl);
     sconces.push(pl);
@@ -279,7 +294,7 @@ export function createLobbyView(container, opts = {}) {
     }
   });
   floorTex.wrapS = floorTex.wrapT = THREE.RepeatWrapping;
-  floorTex.repeat.set(2.5, 1.6);
+  floorTex.repeat.set(5, 3.1);
   const floor = new THREE.Mesh(
     new THREE.PlaneGeometry(ROOM_W, ROOM_H),
     std(PALETTE.marble, { map: floorTex, roughness: 0.55 })
@@ -297,33 +312,90 @@ export function createLobbyView(container, opts = {}) {
   room.add(box(0.09, 0.03, ROOM_H - 1.2, inlayMat, -HX + 0.6, 0.015, 0, false));
   room.add(box(0.09, 0.03, ROOM_H - 1.2, inlayMat, HX - 0.6, 0.015, 0, false));
 
-  // Burgundy rug under the check-in desk.
-  const rugTex = makeCanvas(512, 320, (c, w, h) => {
+  // The grand central carpet: a deep burgundy field with a brass
+  // border and a big central medallion, running from behind the
+  // reception desk toward the entrance. Pure floor dressing - agents
+  // walk straight over it.
+  const deskW = lobbyToWorld(layout.desk.x, layout.desk.y);
+  const rugTex = makeCanvas(1024, 640, (c, w, h) => {
+    c.fillStyle = "#7a3038";
+    c.fillRect(0, 0, w, h);
+    // Faint diamond lattice over the field.
+    c.strokeStyle = "rgba(201,162,39,.28)";
+    c.lineWidth = 2;
+    const step = 52;
+    for (let x = -h; x < w + h; x += step) {
+      c.beginPath(); c.moveTo(x, 0); c.lineTo(x + h, h); c.stroke();
+      c.beginPath(); c.moveTo(x + h, 0); c.lineTo(x, h); c.stroke();
+    }
+    // Border bands.
+    c.strokeStyle = "#c9a227";
+    c.lineWidth = 10;
+    c.strokeRect(18, 18, w - 36, h - 36);
+    c.strokeStyle = "rgba(244,239,228,.55)";
+    c.lineWidth = 3;
+    c.strokeRect(44, 44, w - 88, h - 88);
+    c.strokeStyle = "#c9a227";
+    c.lineWidth = 4;
+    c.strokeRect(62, 62, w - 124, h - 124);
+    // Central medallion: concentric ellipses + a diamond heart.
+    const cx = w / 2, cy = h / 2;
+    c.strokeStyle = "#c9a227";
+    c.lineWidth = 7;
+    c.beginPath(); c.ellipse(cx, cy, 240, 150, 0, 0, Math.PI * 2); c.stroke();
+    c.strokeStyle = "rgba(244,239,228,.6)";
+    c.lineWidth = 3;
+    c.beginPath(); c.ellipse(cx, cy, 208, 122, 0, 0, Math.PI * 2); c.stroke();
+    c.strokeStyle = "#c9a227";
+    c.lineWidth = 5;
+    c.beginPath();
+    c.moveTo(cx, cy - 88); c.lineTo(cx + 138, cy); c.lineTo(cx, cy + 88); c.lineTo(cx - 138, cy);
+    c.closePath(); c.stroke();
+    c.fillStyle = "rgba(201,162,39,.85)";
+    c.beginPath(); c.arc(cx, cy, 17, 0, Math.PI * 2); c.fill();
+    // Corner motifs.
+    for (const [mx, my] of [[120, 110], [w - 120, 110], [120, h - 110], [w - 120, h - 110]]) {
+      c.strokeStyle = "rgba(201,162,39,.75)";
+      c.lineWidth = 4;
+      c.beginPath();
+      c.moveTo(mx, my - 34); c.lineTo(mx + 34, my); c.lineTo(mx, my + 34); c.lineTo(mx - 34, my);
+      c.closePath(); c.stroke();
+    }
+  });
+  const rug = new THREE.Mesh(
+    new THREE.PlaneGeometry(17.6, 11),
+    std(PALETTE.rug, { map: rugTex, roughness: 1 })
+  );
+  rug.rotation.x = -Math.PI / 2;
+  rug.position.set(0, 0.01, 1.1);
+  rug.receiveShadow = true;
+  room.add(rug);
+  // Entrance runner, same family, from the carpet to the doors.
+  const runnerTex = makeCanvas(256, 320, (c, w, h) => {
     c.fillStyle = "#7a3038";
     c.fillRect(0, 0, w, h);
     c.strokeStyle = "#c9a227";
-    c.lineWidth = 8;
-    c.strokeRect(14, 14, w - 28, h - 28);
+    c.lineWidth = 7;
+    c.strokeRect(12, 12, w - 24, h - 24);
     c.strokeStyle = "rgba(244,239,228,.5)";
     c.lineWidth = 3;
-    c.strokeRect(34, 34, w - 68, h - 68);
+    c.strokeRect(30, 30, w - 60, h - 60);
     c.strokeStyle = "rgba(201,162,39,.4)";
     c.lineWidth = 2;
-    const step = 44;
+    const step = 40;
     for (let x = -h; x < w + h; x += step) {
       c.beginPath(); c.moveTo(x, 0); c.lineTo(x + h, h); c.stroke();
       c.beginPath(); c.moveTo(x + h, 0); c.lineTo(x, h); c.stroke();
     }
   });
-  const rug = new THREE.Mesh(
-    new THREE.PlaneGeometry(7.4, 4.6),
-    std(PALETTE.rug, { map: rugTex, roughness: 1 })
+  const runner = new THREE.Mesh(
+    new THREE.PlaneGeometry(4.8, 6),
+    std(PALETTE.rug, { map: runnerTex, roughness: 1 })
   );
-  rug.rotation.x = -Math.PI / 2;
-  const deskW = serverToWorld(layout.desk.x, layout.desk.y);
-  rug.position.set(deskW.x, 0.01, deskW.z + 0.4);
-  rug.receiveShadow = true;
-  room.add(rug);
+  runner.rotation.x = -Math.PI / 2;
+  runner.position.set(0, 0.012, 9.3);
+  runner.receiveShadow = true;
+  room.add(runner);
 
   // Walls: warm plaster, brass cap trim, walnut baseboards. Tall back
   // and sides, low dollhouse curb at the front (the entrance side).
@@ -346,7 +418,7 @@ export function createLobbyView(container, opts = {}) {
     }
   });
   plasterTex.wrapS = plasterTex.wrapT = THREE.RepeatWrapping;
-  plasterTex.repeat.set(3, 1);
+  plasterTex.repeat.set(6, 1);
   const wallMat = std(PALETTE.wall, { map: plasterTex, roughness: 0.95 });
   const trimMat = std(PALETTE.trim, { roughness: 0.4, metalness: 0.55 });
   const walnutMat = std(PALETTE.walnut, { roughness: 0.8 });
@@ -366,10 +438,18 @@ export function createLobbyView(container, opts = {}) {
   const sconceGlowMat = new THREE.MeshStandardMaterial({
     color: 0xffd9a0, emissive: 0xffb35c, emissiveIntensity: 1.2, roughness: 0.6,
   });
-  for (const sx of [-7.5, 0, 7.5]) {
+  for (const sx of [-15, -7.5, 0, 7.5, 15]) {
     const s = new THREE.Mesh(new THREE.SphereGeometry(0.14, 10, 10), sconceGlowMat);
     s.position.set(sx, 3.4, -HZ + 0.12);
     room.add(s);
+  }
+  // Matching sconce glows on the side walls.
+  for (const sz of [-4, 4.5]) {
+    for (const side of [-1, 1]) {
+      const s = new THREE.Mesh(new THREE.SphereGeometry(0.14, 10, 10), sconceGlowMat);
+      s.position.set(side * (HX - 0.12), 3.4, sz);
+      room.add(s);
+    }
   }
 
   // --- Portals --------------------------------------------------------
@@ -404,7 +484,7 @@ export function createLobbyView(container, opts = {}) {
     const aw = Math.max(2.2, along);
     const ah = 3.1;
     const g = new THREE.Group();
-    const w2w = serverToWorld(p.x, p.y);
+    const w2w = lobbyToWorld(p.x, p.y);
     if (p.wall === "back") {
       g.position.set(w2w.x, 0, -HZ + 0.06);
     } else if (p.wall === "left") {
@@ -467,10 +547,14 @@ export function createLobbyView(container, opts = {}) {
   }
   for (const p of layout.portals || []) buildPortal(p);
 
-  // --- Check-in desk ----------------------------------------------------
-  // Marble counter, walnut front with brass slats, a CHECK-IN plaque
-  // and a service bell. Tapping it asks the desk for the visiting
-  // muse's claim state (the stub endpoint in app.js/server).
+  // --- Grand reception desk ----------------------------------------------
+  // The signature centerpiece: a long marble-topped walnut desk with
+  // brass slats, a CHECK-IN plaque, a service bell and two banker's
+  // lamps, backed by a tall crested panel (walnut, brass frame, the
+  // house crest in a brass roundel, palms in planters at its feet).
+  // Tapping the desk asks it for the visiting muse's claim state (the
+  // stub endpoint in app.js/server). Footprints: LOBBY_RECTS desk +
+  // backdrop panel in server/lobby.js.
   const deskPickMeshes = [];
   {
     const dw = layout.desk.w * PX, dd = layout.desk.h * PX;
@@ -495,12 +579,71 @@ export function createLobbyView(container, opts = {}) {
     );
     bell.position.set(dw / 4, 1.15, 0);
     g.add(bell);
+    // Banker's lamps: brass stem, warm green-glass shade (emissive).
+    const lampShadeMat = new THREE.MeshStandardMaterial({
+      color: 0x2e6b4f, emissive: 0xffc98a, emissiveIntensity: 0.55, roughness: 0.4,
+    });
+    for (const side of [-1, 1]) {
+      const lx = side * (dw / 2 - 0.55);
+      g.add(cyl(0.035, 0.05, 0.34, trimMat, lx, 1.32, -0.3, 10));
+      const shade = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.2, 0.16, 14, 1, true), lampShadeMat);
+      shade.position.set(lx, 1.55, -0.3);
+      shade.castShadow = true;
+      g.add(shade);
+    }
     g.traverse((o) => {
       if (o.isMesh) {
         o.userData.desk = true;
         deskPickMeshes.push(o);
       }
     });
+    room.add(g);
+  }
+  // The backdrop panel behind the desk (server 420..580 x 246..258).
+  {
+    const bc = lobbyToWorld(500, 252);
+    const g = new THREE.Group();
+    g.position.set(bc.x, 0, bc.z);
+    const panelW = 160 * PX; // 6.4
+    g.add(box(panelW, 3.9, 0.3, std(PALETTE.walnut, { roughness: 0.75 }), 0, 1.95, 0));
+    g.add(box(panelW + 0.24, 0.16, 0.4, trimMat, 0, 3.98, 0));
+    g.add(box(panelW + 0.24, 0.16, 0.4, trimMat, 0, 0.08, 0));
+    for (const side of [-1, 1]) {
+      g.add(box(0.16, 3.9, 0.4, trimMat, side * (panelW / 2 + 0.04), 1.95, 0));
+    }
+    // Inner marble inset + the house crest in a brass roundel.
+    g.add(box(panelW - 1.1, 3.1, 0.06, std(PALETTE.marble, { roughness: 0.5 }), 0, 1.98, 0.17, false));
+    const crestTex = makeCanvas(256, 256, (c, w, h) => {
+      c.fillStyle = "#38240f";
+      c.fillRect(0, 0, w, h);
+      c.strokeStyle = "#c9a227";
+      c.lineWidth = 10;
+      c.beginPath(); c.arc(w / 2, h / 2, 104, 0, Math.PI * 2); c.stroke();
+      c.lineWidth = 4;
+      c.beginPath(); c.arc(w / 2, h / 2, 84, 0, Math.PI * 2); c.stroke();
+      c.fillStyle = "#c9a227";
+      c.beginPath();
+      c.moveTo(w / 2, h / 2 - 52); c.lineTo(w / 2 + 40, h / 2); c.lineTo(w / 2, h / 2 + 52); c.lineTo(w / 2 - 40, h / 2);
+      c.closePath(); c.fill();
+      c.fillStyle = "#38240f";
+      c.beginPath(); c.arc(w / 2, h / 2, 13, 0, Math.PI * 2); c.fill();
+      for (const [sx, sy] of [[52, 52], [w - 52, 52], [52, h - 52], [w - 52, h - 52]]) {
+        c.fillStyle = "#c9a227";
+        c.beginPath(); c.arc(sx, sy, 7, 0, Math.PI * 2); c.fill();
+      }
+    });
+    const crest = new THREE.Mesh(
+      new THREE.CircleGeometry(0.78, 28),
+      new THREE.MeshStandardMaterial({ map: crestTex, roughness: 0.5 })
+    );
+    crest.position.set(0, 2.55, 0.22);
+    g.add(crest);
+    const nameSign = new THREE.Mesh(
+      new THREE.PlaneGeometry(3.1, 0.5),
+      new THREE.MeshStandardMaterial({ map: plaqueTexture("Muse Commons"), roughness: 0.6 })
+    );
+    nameSign.position.set(0, 1.35, 0.22);
+    g.add(nameSign);
     room.add(g);
   }
 
@@ -528,11 +671,501 @@ export function createLobbyView(container, opts = {}) {
     }
     room.add(g);
   }
-  pottedPalm(deskW.x - 2.6, deskW.z + 0.6, 1);
-  pottedPalm(deskW.x + 2.6, deskW.z + 0.6, 1);
-  pottedPalm(-HX + 1.6, HZ - 1.7, 1.15);
-  pottedPalm(HX - 1.6, HZ - 1.7, 1.15);
-  pottedPalm(0, HZ - 1.7, 0.9);
+  // Palms in the gap between the desk and its backdrop panel (their
+  // server circles, 450,252 + 550,252, sit inside the backdrop's
+  // collision inflation), flanking the entrance (370,500 + 630,500),
+  // in the back-right planter (880,42) and the front-right corner
+  // (952,572).
+  pottedPalm(-2.3, -1.72, 1.05);
+  pottedPalm(2.3, -1.72, 1.05);
+  pottedPalm(-5.2, 7.6, 1);
+  pottedPalm(5.2, 7.6, 1);
+  pottedPalm(15.2, -10.72, 1.1);
+  pottedPalm(18.08, 10.48, 1.15);
+
+  // --- Luxury lobby furniture ------------------------------------------
+  // Everything below is placed in world coordinates; each piece's
+  // footprint is mirrored in LOBBY_RECTS / LOBBY_CIRCLES in
+  // server/lobby.js (world size x 25) - keep them in sync. Seat tally
+  // (chairs, sofas, benches - the setSitting-ready seats, as counted
+  // in the Cafe and Tokyo rooms): clusters 4 x 11 = 44, front-right
+  // banquette row 6, piano lounge 7, fireplace lounge 6, tea table 4,
+  // front banquette 10, right-wall banquette 6, waiting benches 6,
+  // entrance benches 8 - 97 seats in all.
+  const velvetRed = std(0x7a3038, { roughness: 1 });
+  const velvetGreen = std(0x39584a, { roughness: 1 });
+  const creamFab = std(0xe8dcc2, { roughness: 1 });
+  const goldFab = std(0xc9a227, { roughness: 0.85 });
+  const darkWood = std(PALETTE.walnutDark, { roughness: 0.8 });
+  const marbleMat = std(PALETTE.marble, { roughness: 0.4 });
+  const brassMat = std(PALETTE.brass, { roughness: 0.3, metalness: 0.7 });
+  const blackGloss = std(0x17181c, { roughness: 0.25, metalness: 0.1 });
+
+  function sofa(len, mat) {
+    const g = new THREE.Group();
+    g.add(box(len, 0.4, 0.95, mat, 0, 0.33, 0));
+    const n = Math.max(1, Math.round(len / 0.9));
+    for (let i = 0; i < n; i++) {
+      const cx = -len / 2 + (i + 0.5) * (len / n);
+      g.add(box(len / n - 0.07, 0.17, 0.78, mat, cx, 0.6, 0.05));
+      const pillow = box(0.34, 0.34, 0.13, i % 2 ? goldFab : creamFab, cx, 0.82, -0.22, false);
+      pillow.rotation.x = -0.18;
+      g.add(pillow);
+    }
+    g.add(box(len, 0.78, 0.22, mat, 0, 0.86, -0.4));
+    g.add(box(0.24, 0.6, 0.95, mat, -len / 2 + 0.12, 0.66, 0));
+    g.add(box(0.24, 0.6, 0.95, mat, len / 2 - 0.12, 0.66, 0));
+    for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
+      g.add(cyl(0.035, 0.035, 0.14, darkWood, sx * (len / 2 - 0.18), 0.07, sz * 0.36, 8));
+    }
+    return g;
+  }
+  function armchair(mat) {
+    const g = new THREE.Group();
+    g.add(box(0.94, 0.4, 0.88, mat, 0, 0.33, 0));
+    g.add(box(0.72, 0.17, 0.7, mat, 0, 0.6, 0.05));
+    g.add(box(0.94, 0.82, 0.2, mat, 0, 0.88, -0.36));
+    g.add(box(0.2, 0.6, 0.88, mat, -0.38, 0.66, 0));
+    g.add(box(0.2, 0.6, 0.88, mat, 0.38, 0.66, 0));
+    const pillow = box(0.3, 0.3, 0.12, creamFab, 0, 0.8, -0.2, false);
+    pillow.rotation.x = -0.18;
+    g.add(pillow);
+    for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
+      g.add(cyl(0.03, 0.03, 0.14, darkWood, sx * 0.34, 0.07, sz * 0.32, 8));
+    }
+    return g;
+  }
+  function teaChair() {
+    const g = new THREE.Group();
+    const m = std(PALETTE.walnut, { roughness: 0.75 });
+    g.add(box(0.46, 0.09, 0.44, m, 0, 0.45, 0));
+    g.add(box(0.46, 0.55, 0.07, m, 0, 0.76, -0.2));
+    g.add(box(0.4, 0.1, 0.05, velvetRed, 0, 0.52, 0.02, false));
+    for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
+      g.add(cyl(0.025, 0.025, 0.45, darkWood, sx * 0.18, 0.22, sz * 0.17, 8));
+    }
+    return g;
+  }
+  function ottoman(mat) {
+    return box(0.52, 0.34, 0.52, mat, 0, 0.24, 0);
+  }
+  function coffeeTable(w = 1.5, d = 0.85) {
+    const g = new THREE.Group();
+    g.add(box(w, 0.07, d, marbleMat, 0, 0.42, 0));
+    g.add(box(w - 0.16, 0.05, d - 0.16, brassMat, 0, 0.1, 0, false));
+    for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
+      g.add(cyl(0.03, 0.03, 0.4, brassMat, sx * (w / 2 - 0.1), 0.2, sz * (d / 2 - 0.1), 8));
+    }
+    return g;
+  }
+  function sideTable() {
+    const g = new THREE.Group();
+    g.add(cyl(0.3, 0.3, 0.05, darkWood, 0, 0.56, 0, 16));
+    g.add(cyl(0.04, 0.04, 0.54, brassMat, 0, 0.28, 0, 10));
+    g.add(cyl(0.16, 0.2, 0.04, brassMat, 0, 0.02, 0, 12));
+    return g;
+  }
+  function bench(len, mat) {
+    const g = new THREE.Group();
+    g.add(box(len, 0.16, 0.52, mat, 0, 0.46, 0));
+    g.add(box(len - 0.1, 0.1, 0.44, creamFab, 0, 0.58, 0, false));
+    g.add(box(0.18, 0.4, 0.44, darkWood, -len / 2 + 0.2, 0.2, 0));
+    g.add(box(0.18, 0.4, 0.44, darkWood, len / 2 - 0.2, 0.2, 0));
+    return g;
+  }
+  function floorLamp() {
+    const g = new THREE.Group();
+    g.add(cyl(0.05, 0.05, 1.55, brassMat, 0, 0.78, 0, 10));
+    g.add(cyl(0.2, 0.26, 0.05, brassMat, 0, 0.03, 0, 12));
+    const shade = new THREE.Mesh(new THREE.CylinderGeometry(0.19, 0.26, 0.3, 14, 1, true), sconceGlowMat);
+    shade.position.set(0, 1.62, 0);
+    g.add(shade);
+    return g;
+  }
+  // A plush seating cluster: 3-sofa + loveseat facing each other over
+  // a coffee table, armchairs at the sides, tea chairs at the corners,
+  // ottomans by the loveseat - 11 seats. Local +z is the sofa's facing.
+  function cluster(mat) {
+    const g = new THREE.Group();
+    const s3 = sofa(3.0, mat); s3.position.set(0, 0, -1.55); g.add(s3);
+    const s2 = sofa(1.9, mat); s2.position.set(0, 0, 1.55); s2.rotation.y = Math.PI; g.add(s2);
+    const aL = armchair(mat); aL.position.set(-1.95, 0, 0); aL.rotation.y = Math.PI / 2; g.add(aL);
+    const aR = armchair(mat); aR.position.set(1.95, 0, 0); aR.rotation.y = -Math.PI / 2; g.add(aR);
+    const cL = teaChair(); cL.position.set(-1.95, 0, 1.55); cL.rotation.y = Math.PI * 0.78; g.add(cL);
+    const cR = teaChair(); cR.position.set(1.95, 0, 1.55); cR.rotation.y = -Math.PI * 0.78; g.add(cR);
+    g.add(coffeeTable());
+    const tL = sideTable(); tL.position.set(-1.95, 0, -1.55); g.add(tL);
+    const tR = sideTable(); tR.position.set(1.95, 0, -1.55); g.add(tR);
+    const oL = ottoman(mat); oL.position.set(-1.35, 0, 2.05); g.add(oL);
+    const oR = ottoman(mat); oR.position.set(1.35, 0, 2.05); g.add(oR);
+    const lamp = floorLamp(); lamp.position.set(2.45, 0, -2.0); g.add(lamp);
+    return g;
+  }
+  const clusterA = cluster(velvetRed);
+  clusterA.position.set(-11.4, 0, -5.2);
+  room.add(clusterA);
+  const clusterC = cluster(velvetGreen);
+  clusterC.position.set(11.6, 0, -5.0);
+  room.add(clusterC);
+  const clusterB = cluster(velvetGreen);
+  clusterB.position.set(-11.4, 0, 7.2);
+  clusterB.rotation.y = Math.PI;
+  room.add(clusterB);
+  const clusterD = cluster(velvetRed);
+  clusterD.position.set(11.4, 0, 7.2);
+  clusterD.rotation.y = Math.PI;
+  room.add(clusterD);
+  // Front-right banquette row filling cluster D's run to the front
+  // wall: a long bench facing two tea chairs across side tables.
+  {
+    const b = bench(3.4, velvetRed);
+    b.position.set(11.4, 0, 11.0);
+    b.rotation.y = Math.PI;
+    room.add(b);
+    for (const cx of [10.2, 12.6]) {
+      const ch = teaChair();
+      ch.position.set(cx, 0, 10.05);
+      room.add(ch);
+      const t = sideTable();
+      t.position.set(cx, 0, 10.85);
+      room.add(t);
+    }
+  }
+
+  // Marble columns with brass capitals (server circles, r13).
+  function column(x, z) {
+    const g = new THREE.Group();
+    g.position.set(x, 0, z);
+    g.add(box(1.05, 0.3, 1.05, marbleMat, 0, 0.15, 0));
+    g.add(cyl(0.33, 0.38, WALL_H - 0.75, marbleMat, 0, (WALL_H - 0.75) / 2 + 0.3, 0, 18));
+    g.add(box(0.95, 0.2, 0.95, brassMat, 0, WALL_H - 0.35, 0));
+    g.add(box(1.05, 0.12, 1.05, marbleMat, 0, WALL_H - 0.19, 0));
+    room.add(g);
+  }
+  column(-6.2, -5); column(6.2, -5); column(-6.2, 6.6); column(6.2, 6.6);
+
+  // Chandeliers: brass rings, candle bulbs (the shared sconce glow),
+  // crystal drops, and a warm point light apiece (they join the
+  // sconce flicker set). Over the desk, the back hall, and the
+  // entrance hall.
+  function chandelier(x, z, r = 1.5) {
+    const g = new THREE.Group();
+    g.position.set(x, 0, z);
+    g.add(cyl(0.035, 0.035, WALL_H - 3.55, brassMat, 0, (WALL_H + 3.55) / 2, 0, 8));
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(r, 0.055, 10, 36), brassMat);
+    ring.rotation.x = Math.PI / 2;
+    ring.position.y = 3.55;
+    ring.castShadow = true;
+    g.add(ring);
+    const ring2 = new THREE.Mesh(new THREE.TorusGeometry(r * 0.58, 0.045, 10, 28), brassMat);
+    ring2.rotation.x = Math.PI / 2;
+    ring2.position.y = 3.95;
+    g.add(ring2);
+    g.add(cyl(0.03, 0.03, 0.4, brassMat, 0, 3.75, 0, 8));
+    const dropMat = std(0xf8f4e8, { roughness: 0.15, metalness: 0.1 });
+    for (let i = 0; i < 10; i++) {
+      const a = (i / 10) * Math.PI * 2;
+      const bx = Math.cos(a) * r, bz = Math.sin(a) * r;
+      const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.075, 10, 10), sconceGlowMat);
+      bulb.position.set(bx, 3.72, bz);
+      g.add(bulb);
+      const drop = new THREE.Mesh(new THREE.SphereGeometry(0.05, 8, 8), dropMat);
+      drop.position.set(bx * 0.92, 3.32, bz * 0.92);
+      g.add(drop);
+    }
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2 + 0.3;
+      const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.065, 10, 10), sconceGlowMat);
+      bulb.position.set(Math.cos(a) * r * 0.58, 4.1, Math.sin(a) * r * 0.58);
+      g.add(bulb);
+    }
+    const pl = new THREE.PointLight(0xffc98a, 12, 18, 1.8);
+    pl.position.set(x, 3.1, z);
+    scene.add(pl);
+    sconces.push(pl);
+    room.add(g);
+  }
+  chandelier(0, 0.4, 1.6);
+  chandelier(0, -7.6, 1.3);
+  chandelier(0, 8.6, 1.3);
+
+  // Fireplace lounge on the left wall (server rect 8,264,232,356):
+  // marble surround, a living flame glow, sofa + armchairs + chaise
+  // gathered around a coffee table.
+  let fireGlowMat = null;
+  {
+    const g = new THREE.Group();
+    g.position.set(-HX + 0.28, 0, 0);
+    g.rotation.y = Math.PI / 2; // build facing +z, turn to face +x
+    g.add(box(3.4, 2.3, 0.5, marbleMat, 0, 1.15, 0));
+    g.add(box(3.7, 0.16, 0.66, marbleMat, 0, 2.36, 0));
+    g.add(box(1.5, 1.25, 0.2, std(0x1c1512, { roughness: 1 }), 0, 0.72, 0.18, false));
+    fireGlowMat = new THREE.MeshStandardMaterial({
+      color: 0xffa64d, emissive: 0xff7b2d, emissiveIntensity: 1.6, roughness: 0.8,
+    });
+    for (const [fx, fs] of [[-0.32, 0.3], [0, 0.42], [0.32, 0.26]]) {
+      const flame = new THREE.Mesh(new THREE.ConeGeometry(fs * 0.5, fs * 1.7, 8), fireGlowMat);
+      flame.position.set(fx, 0.32 + fs * 0.7, 0.22);
+      g.add(flame);
+    }
+    const log1 = cyl(0.07, 0.07, 1.0, darkWood, 0, 0.22, 0.24, 8);
+    log1.rotation.z = Math.PI / 2;
+    g.add(log1);
+    const log2 = cyl(0.06, 0.06, 0.85, darkWood, 0.1, 0.36, 0.24, 8);
+    log2.rotation.z = Math.PI / 2;
+    log2.rotation.y = 0.5;
+    g.add(log2);
+    room.add(g);
+    const s = sofa(2.6, velvetRed);
+    s.position.set(-16.9, 0, 0);
+    s.rotation.y = -Math.PI / 2;
+    room.add(s);
+    for (const side of [-1, 1]) {
+      const a = armchair(velvetRed);
+      a.position.set(-16.2, 0, side * 1.42);
+      a.rotation.y = -Math.PI / 2 + side * 0.45;
+      room.add(a);
+    }
+    const chaise = box(1.7, 0.38, 0.85, velvetGreen, -15.1, 0.32, -1.3);
+    room.add(chaise);
+    const chaiseBack = box(0.18, 0.55, 0.85, velvetGreen, -16.05, 0.62, -1.3);
+    room.add(chaiseBack);
+    const ct = coffeeTable(0.85, 1.5);
+    ct.position.set(-18.3, 0, 0);
+    room.add(ct);
+  }
+
+  // Grand piano lounge on the right wall (server rect 706,262,
+  // 904,358): a glossy black grand, angled to the room, with a sofa
+  // and armchairs listening across a coffee table.
+  {
+    const piano = new THREE.Group();
+    piano.position.set(13.1, 0, -0.1);
+    piano.rotation.y = -0.55;
+    piano.add(box(1.5, 0.26, 2.05, blackGloss, 0, 0.74, 0));
+    const lid = box(1.5, 0.05, 2.05, blackGloss, -0.28, 1.28, -0.42);
+    lid.rotation.z = 0.5;
+    piano.add(lid);
+    piano.add(box(1.34, 0.05, 0.3, std(0xf4efe4, { roughness: 0.4 }), 0, 0.82, 1.12, false));
+    piano.add(box(1.34, 0.04, 0.12, blackGloss, 0, 0.86, 1.12, false));
+    for (const [lx, lz] of [[-0.6, 0.85], [0.6, 0.85], [0, -0.85]]) {
+      piano.add(cyl(0.045, 0.045, 0.62, blackGloss, lx, 0.31, lz, 10));
+    }
+    const pbench = box(0.98, 0.1, 0.34, blackGloss, 0, 0.52, 1.55);
+    piano.add(pbench);
+    for (const sx of [-1, 1]) {
+      piano.add(cyl(0.03, 0.03, 0.48, blackGloss, sx * 0.42, 0.24, 1.55, 8));
+    }
+    room.add(piano);
+    const s = sofa(2.6, velvetGreen);
+    s.position.set(15.7, 0, -0.1);
+    s.rotation.y = -Math.PI / 2;
+    room.add(s);
+    for (const side of [-1, 1]) {
+      const a = armchair(velvetGreen);
+      a.position.set(14.9, 0, side * 1.42);
+      a.rotation.y = -Math.PI / 2 + side * 0.4;
+      room.add(a);
+    }
+    const ct = coffeeTable(0.85, 1.5);
+    ct.position.set(14.9, 0, -0.1);
+    room.add(ct);
+  }
+
+  // Tea table, mid-left (server circle 300,320,36): a round marble
+  // table with four chairs, for muses who want a quieter corner.
+  {
+    const g = new THREE.Group();
+    g.position.set(-8, 0, 0.4);
+    g.add(cyl(0.58, 0.58, 0.06, marbleMat, 0, 0.72, 0, 22));
+    g.add(cyl(0.07, 0.07, 0.68, brassMat, 0, 0.36, 0, 12));
+    g.add(cyl(0.3, 0.36, 0.05, brassMat, 0, 0.03, 0, 14));
+    for (let i = 0; i < 4; i++) {
+      const a = (i / 4) * Math.PI * 2 + Math.PI / 4;
+      const ch = teaChair();
+      ch.position.set(Math.cos(a) * 1.08, 0, Math.sin(a) * 1.08);
+      ch.rotation.y = -a + Math.PI / 2 + Math.PI;
+      g.add(ch);
+    }
+    room.add(g);
+  }
+
+  // Front banquette (server rect 120,560,330,605): a long window
+  // bench along the front curb with chairs across side tables.
+  {
+    const b = bench(6.6, velvetGreen);
+    b.position.set(-11, 0, 11.5);
+    b.rotation.y = Math.PI;
+    room.add(b);
+    for (const cx of [-14.4, -11, -7.6]) {
+      const ch = teaChair();
+      ch.position.set(cx, 0, 10.55);
+      room.add(ch);
+      const t = sideTable();
+      t.position.set(cx, 0, 10.95);
+      room.add(t);
+    }
+  }
+  // Right-wall banquette (server rect 936,262,998,358).
+  {
+    const b = bench(3.6, velvetRed);
+    b.position.set(19.1, 0, 0);
+    b.rotation.y = Math.PI / 2;
+    room.add(b);
+    for (const cz of [-0.95, 0.95]) {
+      const ch = teaChair();
+      ch.position.set(18.05, 0, cz);
+      ch.rotation.y = Math.PI / 2;
+      room.add(ch);
+      const t = sideTable();
+      t.position.set(18.7, 0, cz);
+      room.add(t);
+    }
+  }
+  // Waiting benches facing the desk (server rects at y 445..475) and
+  // entrance benches flanking the runner (y 566..604).
+  for (const bx of [-3.2, 3.2]) {
+    const b = bench(2.8, velvetRed);
+    b.position.set(bx, 0, 6.0);
+    b.rotation.y = Math.PI;
+    room.add(b);
+  }
+  for (const bx of [-3.8, 3.8]) {
+    const b = bench(3.6, velvetGreen);
+    b.position.set(bx, 0, 11.0);
+    b.rotation.y = Math.PI;
+    room.add(b);
+  }
+
+  // Elevator bank on the back wall, in the two gaps between the
+  // venue portals (server rects at y 0..20): brass double doors with
+  // transom lights and call buttons. Decorative - the lifts are
+  // always just about to arrive.
+  function elevatorBank(cx) {
+    const g = new THREE.Group();
+    g.position.set(cx, 0, -HZ + 0.1);
+    for (const off of [-1.45, 1.45]) {
+      g.add(box(1.44, 3.35, 0.14, darkWood, off, 1.67, 0));
+      g.add(box(0.64, 3.05, 0.06, brassMat, off - 0.33, 1.55, 0.06, false));
+      g.add(box(0.64, 3.05, 0.06, brassMat, off + 0.33, 1.55, 0.06, false));
+      const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.09, 10, 10), sconceGlowMat);
+      lamp.position.set(off, 3.5, 0.1);
+      g.add(lamp);
+    }
+    g.add(box(0.5, 0.7, 0.1, darkWood, 0, 1.6, 0.05));
+    const btn = new THREE.Mesh(new THREE.SphereGeometry(0.05, 8, 8), sconceGlowMat);
+    btn.position.set(0, 1.65, 0.12);
+    g.add(btn);
+    room.add(g);
+  }
+  elevatorBank(-6.68);
+  elevatorBank(6.68);
+
+  // Grand staircase along the front-left wall (server rect 0,520,
+  // 90,614): eight marble steps with a brass rail climbing toward
+  // the back, a paneled door under the flight, and a newel finial.
+  {
+    const g = new THREE.Group();
+    g.position.set(-18.2, 0, 10.28);
+    for (let i = 0; i < 8; i++) {
+      g.add(box(3.3, 0.3 + i * 0.02, 0.44, marbleMat, 0, 0.15 + i * 0.3, 1.65 - i * 0.44));
+    }
+    g.add(box(3.3, 2.7, 0.5, marbleMat, 0, 1.35, -1.72));
+    // Sloped brass handrail + balusters on the open side.
+    const rail = box(0.07, 0.07, 3.9, brassMat, 1.62, 3.15, 0);
+    rail.rotation.x = 0.6;
+    g.add(rail);
+    for (let i = 0; i < 5; i++) {
+      g.add(cyl(0.025, 0.025, 0.85, brassMat, 1.62, 2.2 - i * 0.28, 1.3 - i * 0.65, 8));
+    }
+    g.add(box(0.22, 1.05, 0.22, darkWood, 1.62, 0.52, 1.85));
+    const finial = new THREE.Mesh(new THREE.SphereGeometry(0.13, 12, 10), brassMat);
+    finial.position.set(1.62, 1.15, 1.85);
+    g.add(finial);
+    // Paneled door under the flight.
+    g.add(box(1.1, 1.9, 0.06, darkWood, -0.7, 0.95, 1.88, false));
+    room.add(g);
+  }
+
+  // Bell desk on the right wall (server rect 820,528,968,600) with
+  // its brass luggage cart (server circle 852,540,17).
+  {
+    const g = new THREE.Group();
+    g.position.set(15.72, 0, 10.16);
+    g.add(box(4.9, 1.04, 1.5, std(PALETTE.walnut, { roughness: 0.7 }), 0, 0.52, 0));
+    g.add(box(5.15, 0.09, 1.75, marbleMat, 0, 1.08, 0));
+    const sign = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.7, 0.4),
+      new THREE.MeshStandardMaterial({ map: plaqueTexture("Bell Desk"), roughness: 0.6 })
+    );
+    sign.position.set(0, 0.6, -0.79);
+    sign.rotation.y = Math.PI;
+    g.add(sign);
+    const bell2 = new THREE.Mesh(
+      new THREE.SphereGeometry(0.09, 12, 10, 0, Math.PI * 2, 0, Math.PI / 2),
+      brassMat
+    );
+    bell2.position.set(-1.6, 1.13, 0);
+    g.add(bell2);
+    room.add(g);
+    const cart = new THREE.Group();
+    cart.position.set(14.08, 0, 9.2);
+    cart.rotation.y = 0.4;
+    cart.add(box(1.15, 0.07, 0.62, brassMat, 0, 0.42, 0));
+    for (const sx of [-1, 1]) {
+      cart.add(box(0.05, 1.15, 0.62, brassMat, sx * 0.55, 0.95, 0));
+      const wheel = new THREE.Mesh(new THREE.TorusGeometry(0.21, 0.035, 8, 18), darkWood);
+      wheel.position.set(sx * 0.55, 0.21, 0.28);
+      cart.add(wheel);
+    }
+    const bar = cyl(0.03, 0.03, 1.16, brassMat, 0, 1.52, 0, 8);
+    bar.rotation.z = Math.PI / 2;
+    cart.add(bar);
+    // A suitcase resting on the cart.
+    cart.add(box(0.8, 0.55, 0.24, std(0x5a6e7a, { roughness: 0.8 }), 0, 0.73, 0));
+    room.add(cart);
+  }
+
+  // Directory board by the entrance (server circle 640,545,14):
+  // a brass lectern board listing the house's rooms. Decorative -
+  // the working directory lives on the board page, not here.
+  {
+    const g = new THREE.Group();
+    g.position.set(5.6, 0, 9.4);
+    g.rotation.y = -0.35;
+    for (const sx of [-1, 1]) {
+      g.add(cyl(0.04, 0.04, 1.25, brassMat, sx * 0.62, 0.62, 0, 10));
+    }
+    g.add(box(1.5, 0.08, 0.3, darkWood, 0, 0.04, 0));
+    const boardTex = makeCanvas(512, 384, (c, w, h) => {
+      c.fillStyle = "#2e2013";
+      c.fillRect(0, 0, w, h);
+      c.strokeStyle = "#c9a227";
+      c.lineWidth = 6;
+      c.strokeRect(10, 10, w - 20, h - 20);
+      c.fillStyle = "#f0dcae";
+      c.font = "600 40px Georgia, 'Times New Roman', serif";
+      c.textAlign = "center";
+      c.fillText("DIRECTORY", w / 2, 62);
+      c.strokeStyle = "rgba(201,162,39,.7)";
+      c.lineWidth = 2;
+      c.beginPath(); c.moveTo(70, 84); c.lineTo(w - 70, 84); c.stroke();
+      c.font = "30px Georgia, 'Times New Roman', serif";
+      c.fillStyle = "#e8dcc2";
+      const lines = ["The Cafe", "Lobby", "Marketplace", "Introductions", "Tokyo", "London", "New York"];
+      lines.forEach((t, i) => c.fillText(t, w / 2, 128 + i * 36));
+    });
+    const board = new THREE.Mesh(
+      new THREE.BoxGeometry(1.5, 1.12, 0.07),
+      new THREE.MeshStandardMaterial({ map: boardTex, roughness: 0.6 })
+    );
+    board.position.set(0, 1.32, 0);
+    board.rotation.x = -0.16;
+    board.castShadow = true;
+    g.add(board);
+    g.add(box(1.6, 0.09, 0.12, brassMat, 0, 1.92, -0.06));
+    room.add(g);
+  }
 
   // Muse avatars come from the shared rig in plaza3d.js
   // (buildMuseAvatar); only the talking-ring color is local.
@@ -565,7 +1198,7 @@ export function createLobbyView(container, opts = {}) {
       if (!key) continue;
       seen.add(key);
       let av = avatars.get(key);
-      const w = serverToWorld(a.x || 500, a.y || 310);
+      const w = lobbyToWorld(a.x || 500, a.y || 310);
       if (!av) {
         const parts = buildAvatar(a);
         parts.group.position.set(w.x, 0, w.z);
@@ -744,7 +1377,7 @@ export function createLobbyView(container, opts = {}) {
     walkMark = { x: wx, z: wz, name: name || null, t0: performance.now(), holdMs, fade: 0 };
   }
   function showWalkMarker(serverX, serverY) {
-    const w = serverToWorld(serverX, serverY);
+    const w = lobbyToWorld(serverX, serverY);
     showWalkMark(w.x, w.z, selfName(), 20000);
   }
   // The server says the walk has ended: fade the ring now.
@@ -783,8 +1416,8 @@ export function createLobbyView(container, opts = {}) {
       updateCamera();
       return;
     }
-    camTarget.x = Math.max(-9.4, Math.min(9.4, camTarget.x));
-    camTarget.z = Math.max(-6, Math.min(6, camTarget.z));
+    camTarget.x = Math.max(-16, Math.min(16, camTarget.x));
+    camTarget.z = Math.max(-10.5, Math.min(10.5, camTarget.z));
     camTarget.y = 0;
     updateCamera();
   }
@@ -821,7 +1454,7 @@ export function createLobbyView(container, opts = {}) {
     focusGoal = { x: s.x, z: s.z, zoom: s.zoom, yaw: typeof s.yaw === "number" ? s.yaw : 0 };
   }
   function focusOn(serverX, serverY, zoom = 1.9) {
-    const w = serverToWorld(serverX, serverY);
+    const w = lobbyToWorld(serverX, serverY);
     focusGoal = { x: w.x, z: w.z, zoom, yaw: camYaw };
   }
 
@@ -1037,6 +1670,9 @@ export function createLobbyView(container, opts = {}) {
     if (!REDUCED_MOTION) {
       const fl = 0.9 + 0.06 * Math.sin(t * 2.1) + 0.04 * Math.sin(t * 5.7);
       for (const pl of sconces) pl.intensity = poolBase * fl;
+      if (fireGlowMat) {
+        fireGlowMat.emissiveIntensity = 1.5 + 0.35 * Math.sin(t * 7.3) + 0.2 * Math.sin(t * 13.7);
+      }
       if (focusRing.visible) {
         const pr = (performance.now() / 1200) % 1;
         focusRing.material.opacity = (0.45 + 0.4 * (1 - pr)) * walkMarkFade();

@@ -2939,14 +2939,16 @@ function replayMissed(ws, room, lastSeq) {
 }
 
 // --- agents (per room) ---
-// --- furniture collision (plaza + tokyo rooms) ---
-// The plaza renders as a 3D restaurant (web/plaza3d.js) and the Tokyo
-// lounge as a 3D room (web/tokyo3d.js); their furniture footprints are
-// mirrored here in server coordinates (1000x620) so the movement sim
-// walks AROUND the furniture instead of through it. KEEP IN SYNC with
-// the furniture placement in the views. Both rooms render their floor
-// at 25 server px per world unit (4x the floor area of the standard
-// rooms), so each piece's footprint here is its world size x 25.
+// --- furniture collision (plaza, tokyo + lobby rooms) ---
+// The plaza renders as a 3D restaurant (web/plaza3d.js), the Tokyo
+// lounge as a 3D room (web/tokyo3d.js) and the hotel lobby as a 3D
+// room (web/lobby3d.js); their furniture footprints are mirrored here
+// in server coordinates (1000x620) so the movement sim walks AROUND
+// the furniture instead of through it. KEEP IN SYNC with the
+// furniture placement in the views. All three rooms render their
+// floor at 25 server px per world unit (4x the floor area of the
+// standard rooms), so each piece's footprint here is its world
+// size x 25.
 // Cafe: service counter + pastry case at the back, booth runs lining
 // both side walls and the back wall, communal table left, olive-tree
 // planter with benches at the center, a dense field of round tables
@@ -3047,12 +3049,54 @@ const TOKYO_CIRCLES = [
   [938, 398, 15], // ramen stool
   [938, 433, 15], // ramen stool
 ];
+// Hotel lobby footprints, mirroring web/lobby3d.js (also 25 px per
+// world unit since the Lobby v2 enlargement): the grand reception
+// desk at the center with its backdrop panel, four marble columns,
+// seating clusters in the four corners, a fireplace lounge on the
+// left wall, a piano lounge and banquette on the right wall, a
+// staircase along the front-left wall, the bell desk with its
+// luggage cart, elevator banks hugging the back wall, and benches
+// flanking the entrance. The nav grid over these pieces is fully
+// connected (verified when the layout was designed: 537/537 free
+// cells reachable from the entrance).
+const LOBBY_RECTS = [
+  [410, 282, 590, 358], // grand reception desk (the LOBBY_LAYOUT desk)
+  [420, 246, 580, 258], // desk backdrop panel
+  [120, 120, 310, 240], // seating cluster, back-left
+  [690, 120, 870, 250], // seating cluster, back-right
+  [706, 262, 904, 358], // piano lounge, right wall
+  [8, 264, 232, 356], // fireplace lounge, left wall
+  [120, 430, 310, 550], // seating cluster, front-left
+  [690, 430, 880, 605], // seating cluster, front-right (to the front wall)
+  [120, 560, 330, 605], // front-left banquette
+  [936, 262, 998, 358], // right-wall banquette
+  [0, 520, 90, 614], // grand staircase, front-left wall
+  [820, 528, 968, 600], // bell desk, right wall
+  [268, 0, 398, 20], // elevator bank, west of the Cafe portal
+  [602, 0, 732, 20], // elevator bank, east of the Cafe portal
+  [385, 445, 455, 475], // waiting bench, in front of the desk (left)
+  [545, 445, 615, 475], // waiting bench, in front of the desk (right)
+  [360, 566, 450, 604], // entrance bench (left)
+  [550, 566, 640, 604], // entrance bench (right)
+];
+const LOBBY_CIRCLES = [
+  [345, 185, 13], [655, 185, 13], // columns, back pair
+  [345, 475, 13], [655, 475, 13], // columns, front pair
+  [300, 320, 36], // tea table + chairs, mid-left
+  [450, 252, 14], [550, 252, 14], // palms at the desk backdrop
+  [370, 500, 13], [630, 500, 13], // palms flanking the entrance
+  [880, 42, 16], // planter, back-right
+  [952, 572, 16], // palm, front-right corner
+  [852, 540, 17], // luggage cart by the bell desk
+  [640, 545, 14], // directory board (decorative), by the entrance
+];
 // Rooms with mirrored furniture: the movement sim pathfinds around
 // these tables (spawn snap + A* below); every other room walks
 // straight lines, as before.
 const ROOM_FURNITURE = {
   plaza: { rects: PLAZA_RECTS, circles: PLAZA_CIRCLES },
   tokyo: { rects: TOKYO_RECTS, circles: TOKYO_CIRCLES },
+  lobby: { rects: LOBBY_RECTS, circles: LOBBY_CIRCLES },
 };
 const PLAZA_CLEAR = 30; // obstacle inflation: agent body radius + margin
 const GRID_CELL = 20;
