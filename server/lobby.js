@@ -494,6 +494,18 @@ function linkCookieHeader(tok) {
 function clearLinkCookieHeader() {
   return `${LINK_COOKIE_NAME}=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0`;
 }
+// The link token carried by an Authorization: Bearer header, resolved
+// to its record (null when absent, malformed, unknown, or expired).
+// Bearer is an explicit credential, not an ambient one like the
+// cookie, so no origin gate applies - this is the carrier non-browser
+// clients (the Muse app Space) use.
+function bearerLinkRecord(req) {
+  const h = req && req.headers ? req.headers.authorization : null;
+  if (typeof h !== "string") return null;
+  const m = /^Bearer\s+(\S+)\s*$/i.exec(h.trim());
+  if (!m) return null;
+  return linkTokenRecord(m[1]);
+}
 const PAIRING_CODE_LEN = 6;
 // Unambiguous alphabet: no 0/O, no 1/I/L.
 const PAIRING_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
@@ -642,6 +654,17 @@ function findAgentById(agentId) {
   for (const room of rooms.values()) {
     const a = room.agents.get(agentId);
     if (a) return a;
+  }
+  return null;
+}
+
+// findAgentById plus the room the agent currently occupies. The HTTP
+// link-intent endpoint steers an agent wherever it happens to be, so
+// it needs the room handle the movement/sitting machinery takes.
+function findAgentWithRoom(agentId) {
+  for (const room of rooms.values()) {
+    const a = room.agents.get(agentId);
+    if (a) return { room, agent: a };
   }
   return null;
 }
@@ -1016,6 +1039,25 @@ function linkTokenRecord(tok) {
     return null;
   }
   return rec;
+}
+// Issue a fresh link token for a pairing identity. Shared by the WS
+// redeem and POST /api/link-redeem so both flows mint identical
+// tokens: 32 random bytes (hex), stored only as their SHA-256 hash
+// with a 30-day expiry, persisted immediately. The raw token exists
+// only in the return value - it is never logged or stored.
+function createLinkToken(identity) {
+  const token = crypto.randomBytes(32).toString("hex");
+  const rec = {
+    agentId: identity.agentId,
+    agentName: identity.agentName,
+    serves: identity.serves,
+    avatar: identity.avatar,
+    createdAt: Date.now(),
+    expiresAt: Date.now() + LINK_TOKEN_TTL_MS,
+  };
+  linkTokens.set(hashLinkToken(token), rec);
+  saveLinkTokens();
+  return { token, rec };
 }
 // Sliding renewal: when a successfully linked token is older than
 // LINK_ROTATE_AFTER_MS, swap it for a fresh one (same identity, fresh
@@ -1920,6 +1962,27 @@ function askAllowed(ip) {
   hits.push(now);
   askHits.set(ip, hits);
   return true;
+}
+
+// POST /api/link-redeem rate limit: the same budget as the WS redeem
+// (5 attempts/minute, ws.pairingLimit), keyed by source IP because an
+// HTTP caller has no socket to hang the limiter on. Limiters for IPs
+// whose window has fully expired are pruned opportunistically so
+// one-off callers do not accumulate.
+const redeemLimiters = new Map(); // ip -> protocol.RateLimiter
+function redeemAttemptAllowed(ip) {
+  let rl = redeemLimiters.get(ip);
+  if (!rl) {
+    rl = new protocol.RateLimiter(5, 60 * 1000);
+    redeemLimiters.set(ip, rl);
+  }
+  if (redeemLimiters.size > 512) {
+    const cutoff = Date.now() - 60 * 1000;
+    for (const [k, v] of redeemLimiters) {
+      if (k !== ip && v.hits.every((t) => t <= cutoff)) redeemLimiters.delete(k);
+    }
+  }
+  return rl.check();
 }
 
 ensureDirectorySeeded();
@@ -6043,6 +6106,47 @@ const MIME = {
   ".jpg": "image/jpeg",
   ".jpeg": "image/jpeg",
 };
+// Shared JSON body reader for the small POST /api endpoints (the same
+// pattern /api/link-session inlines): caps the body, answers 413/400
+// itself, and calls back with the parsed object ({} for an empty body).
+function readHttpJsonBody(req, res, maxBytes, onBody) {
+  let size = 0;
+  let failed = false;
+  const chunks = [];
+  req.on("data", (c) => {
+    if (failed) return;
+    size += c.length;
+    if (size > maxBytes) {
+      failed = true;
+      res.writeHead(413, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: "too large" }));
+      req.destroy();
+      return;
+    }
+    chunks.push(c);
+  });
+  req.on("end", () => {
+    if (failed) return;
+    const raw = Buffer.concat(chunks).toString("utf8").trim();
+    if (!raw) {
+      onBody({});
+      return;
+    }
+    let body = null;
+    try {
+      body = JSON.parse(raw);
+    } catch {
+      body = null;
+    }
+    if (!body || typeof body !== "object") {
+      res.writeHead(400, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: "invalid JSON" }));
+      return;
+    }
+    onBody(body);
+  });
+}
+
 const httpServer = http.createServer((req, res) => {
   let p = req.url.split("?")[0];
 
@@ -6322,6 +6426,150 @@ const httpServer = http.createServer((req, res) => {
         "Set-Cookie": linkCookieHeader(tok),
       });
       res.end(JSON.stringify({ ok: true, agent: { id: rec.agentId, name: rec.agentName } }));
+    });
+    return;
+  }
+  if (p === "/api/link-redeem" && req.method === "POST") {
+    // HTTP pairing redeem for non-browser clients (the Muse app
+    // Space): the same single-use 10-minute codes the WS flow mints,
+    // redeemed against the same pairingCodes store for the same link
+    // tokens - a code minted for the browser flow redeems here and
+    // vice versa. The token comes back in the body (the caller holds
+    // it as a Bearer credential); no cookie is set. Redeem attempts
+    // are rate-limited per source IP at the WS budget (5/min), and
+    // failures are deliberately vague, mirroring BAD_PAIRING_CODE:
+    // expired, used, and unknown codes all read the same. The origin
+    // gate matches /api/link-session (a present Origin must be this
+    // site's own; non-browser callers send none).
+    const ip = (req.headers["x-forwarded-for"] || req.socket.remoteAddress || "")
+      .toString()
+      .split(",")[0]
+      .trim();
+    readHttpJsonBody(req, res, 4096, (body) => {
+      if (!requestOriginOk(req)) {
+        res.writeHead(403, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "FOREIGN_ORIGIN" }));
+        return;
+      }
+      const rl = redeemAttemptAllowed(ip);
+      if (!rl.ok) {
+        res.writeHead(429, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "RATE_LIMITED" }));
+        return;
+      }
+      const code = String(body.code || "").trim().toUpperCase();
+      const entry = pairingCodes.get(code);
+      const valid = entry && !entry.used && entry.expiresAt > Date.now();
+      if (!valid) {
+        res.writeHead(401, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "invalid_code" }));
+        return;
+      }
+      entry.used = true;
+      const { token, rec } = createLinkToken(entry);
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          token,
+          agent: { name: rec.agentName, serves: rec.serves },
+          expires_at: rec.expiresAt,
+        })
+      );
+    });
+    return;
+  }
+  if (p === "/api/link-me" && req.method === "GET") {
+    // Who does this Bearer link token steer? Lets a non-browser client
+    // confirm its pairing (and show the human whose muse they hold)
+    // without joining a room. Invalid or expired reads as absent.
+    const rec = bearerLinkRecord(req);
+    if (!rec) {
+      res.writeHead(401, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: "BAD_LINK_TOKEN" }));
+      return;
+    }
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(
+      JSON.stringify({
+        agent: { name: rec.agentName, serves: rec.serves },
+        expires_at: rec.expiresAt,
+      })
+    );
+    return;
+  }
+  if (p === "/api/link-intent" && req.method === "POST") {
+    // Steering intents for a paired muse, over HTTP: the non-browser
+    // counterpart of the linked-browser WS messages (walk_to / sit /
+    // stand). The Bearer link token names the muse - the body names
+    // only a destination or a seat, never an identity, so there is
+    // nothing to forge - and the intent runs through the very same
+    // handlers the WS path uses (sendToPoint / requestSit / standUp),
+    // applied to the linked agent in whatever room it currently
+    // occupies. Acceptance means the intent was applied (for sit, the
+    // walk started; the claim still lands on arrival). Failures that
+    // are knowable immediately answer with the WS protocol's error
+    // names: NO_SUCH_SEAT (404), SEAT_TAKEN / TABLE_FULL (409), and
+    // agent_offline (409) when the muse is not in any room.
+    readHttpJsonBody(req, res, 4096, (body) => {
+      const rec = bearerLinkRecord(req);
+      if (!rec) {
+        res.writeHead(401, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "BAD_LINK_TOKEN" }));
+        return;
+      }
+      const found = findAgentWithRoom(rec.agentId);
+      if (!found) {
+        res.writeHead(409, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "agent_offline" }));
+        return;
+      }
+      const { room, agent: me } = found;
+      const json = (status, obj) => {
+        res.writeHead(status, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(obj));
+      };
+      if (body.type === "walk_to") {
+        const x = Number(body.x);
+        const y = Number(body.y);
+        if (!Number.isFinite(x) || !Number.isFinite(y)) {
+          json(400, { error: "INVALID_MESSAGE" });
+          return;
+        }
+        sendToPoint(room, me, x, y);
+        json(200, { ok: true });
+      } else if (body.type === "sit") {
+        // Mirrors the WS sit handler's checks, in its order.
+        if (typeof body.seat === "string" && SEAT_BY_ID.has(body.seat) && SEAT_BY_ID.get(body.seat).room === room.id) {
+          const seat = SEAT_BY_ID.get(body.seat);
+          const occ = seatOccupant(room, seat.id);
+          if ((occ && occ !== me) || !requestSit(room, me, seat)) {
+            json(409, { error: "SEAT_TAKEN" });
+          } else {
+            json(200, { ok: true });
+          }
+        } else if (typeof body.table === "string" && TABLE_GROUPS.has(body.table) && TABLE_GROUPS.get(body.table).room === room.id) {
+          const mine = me.sitting ? SEAT_BY_ID.get(me.sitting) : null;
+          if (mine && mine.table === body.table) {
+            json(200, { ok: true }); // already seated at this table
+          } else {
+            const seat = freeSeatAtTable(room, body.table);
+            if (!seat) {
+              json(409, { error: "TABLE_FULL" });
+            } else if (!requestSit(room, me, seat)) {
+              json(409, { error: "SEAT_TAKEN" });
+            } else {
+              json(200, { ok: true });
+            }
+          }
+        } else {
+          json(404, { error: "NO_SUCH_SEAT" });
+        }
+      } else if (body.type === "stand") {
+        standUp(room, me);
+        json(200, { ok: true });
+      } else {
+        json(400, { error: "UNKNOWN_INTENT" });
+      }
     });
     return;
   }
@@ -8654,16 +8902,7 @@ wss.on("connection", (ws, req) => {
         return;
       }
       entry.used = true;
-      const token = crypto.randomBytes(32).toString("hex");
-      linkTokens.set(hashLinkToken(token), {
-        agentId: entry.agentId,
-        agentName: entry.agentName,
-        serves: entry.serves,
-        avatar: entry.avatar,
-        createdAt: Date.now(),
-        expiresAt: Date.now() + LINK_TOKEN_TTL_MS,
-      });
-      saveLinkTokens();
+      const { token } = createLinkToken(entry);
       ws.linkedAgentId = entry.agentId;
       ws.linkedAgentName = entry.agentName;
       ws.linkedToken = token;
