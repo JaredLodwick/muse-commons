@@ -109,6 +109,9 @@ export function createLobbyView(container, opts = {}) {
   const onDesk = opts.onDesk || (() => {});
   const onFloor = opts.onFloor || (() => {});
   const walkTap = opts.walkTap || (() => false);
+  // Seat system: the app answers a free seat's tap (true = it sent
+  // the sit action for the viewer's muse).
+  const onSeatTap = opts.onSeatTap || (() => false);
   const selfName = opts.selfName || (() => null);
   // Server (x, y-down) -> Lobby world (x, z) at the Lobby's own
   // render scale (PX): the room is 4x the floor area of the shared
@@ -1225,12 +1228,14 @@ export function createLobbyView(container, opts = {}) {
           ...parts, key, pill, nm, check, bub,
           target: new THREE.Vector3(w.x, 0, w.z),
           yaw: Math.PI, phase: Math.random() * 6,
-          talking: false, bubble: null, name: "", verified: false,
+          talking: false, bubble: null, name: "", verified: false, sitting: null,
         };
         avatars.set(key, av);
       }
       av.target.set(w.x, 0, w.z);
       av.talking = !!a.talking;
+      av.sitting = a.sitting || null;
+      if (av.rig) av.rig.setSitting(!!a.sitting);
       av.bubble = a.bubble || null;
       av.name = a.name || "";
       av.verified = a.verified === "verified";
@@ -1294,12 +1299,17 @@ export function createLobbyView(container, opts = {}) {
         while (d < -Math.PI) d += Math.PI * 2;
         av.yaw += d * (1 - Math.exp(-dt * 8));
         av.group.rotation.y = av.yaw;
+      } else if (av.sitting) {
+        faceSeat(av, dt);
       }
       if (REDUCED_MOTION) {
-        av.group.position.y = 0;
+        av.group.position.y = av.sitting ? SEAT_LIFT_Y : 0;
         continue;
       }
       animateMuseRig(av, dt, moving);
+      // Seated: rest the base on the seat top, scaled by the rig's
+      // sit blend so sitting down / standing up eases with the pose.
+      if (av.sitting && av.rig) av.group.position.y += SEAT_LIFT_Y * av.rig.sit;
       if (av.talking) {
         const pr = (performance.now() / 1100 + p.x * 0.13) % 1;
         av.pulse.material.opacity = (1 - pr) * 0.55;
@@ -1464,14 +1474,91 @@ export function createLobbyView(container, opts = {}) {
     camZoom = Math.min(ZMAX, Math.max(1, camZoom * Math.exp(-e.deltaY * 0.0015)));
     clampCam();
   }, { passive: false });
+  // --- Seat system (server seat registry, 2026-12-30) ------------
+  // The server owns the seats: setSeats() receives the room's list
+  // (id, x, y, face, table, occupiedBy) from the state payload, and
+  // every seat gets an invisible hit disc on the seat top. Hovering
+  // a seat draws the placement ring on it - accent for a free seat,
+  // muted for an occupied one. Tapping a free seat asks the app
+  // (onSeatTap): in walk mode the app sends the sit action for the
+  // viewer's muse; otherwise the tap falls through to the normal
+  // tap handling. A seated muse renders on its seat: the base is
+  // lifted by the rig's sit blend and it turns to the seat's face
+  // direction.
+  const SEAT_LIFT_Y = 0.35; // world units the seated base rises
+  const seatById = new Map();
+  const seatHitMeshes = [];
+  const seatGroup = new THREE.Group();
+  scene.add(seatGroup);
+  const seatDiscGeo = new THREE.CircleGeometry(0.46, 20);
+  const seatDiscMat = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false });
+  const seatRing = new THREE.Mesh(
+    new THREE.RingGeometry(0.34, 0.46, 32),
+    new THREE.MeshBasicMaterial({ color: 0xc2704e, transparent: true, opacity: 0.9, side: THREE.DoubleSide })
+  );
+  seatRing.rotation.x = -Math.PI / 2;
+  seatRing.visible = false;
+  scene.add(seatRing);
+  function setSeats(list) {
+    seatById.clear();
+    for (const mesh of seatHitMeshes) seatGroup.remove(mesh);
+    seatHitMeshes.length = 0;
+    for (const s of list || []) {
+      seatById.set(s.id, s);
+      const w = lobbyToWorld(s.x, s.y);
+      const disc = new THREE.Mesh(seatDiscGeo, seatDiscMat);
+      disc.rotation.x = -Math.PI / 2;
+      disc.position.set(w.x, 0.55, w.z);
+      disc.userData.seatId = s.id;
+      seatGroup.add(disc);
+      seatHitMeshes.push(disc);
+    }
+  }
+  function seatAt(clientX, clientY) {
+    if (!seatHitMeshes.length) return null;
+    const r = renderer.domElement.getBoundingClientRect();
+    pointerNdc.set(((clientX - r.left) / r.width) * 2 - 1, -((clientY - r.top) / r.height) * 2 + 1);
+    raycaster.setFromCamera(pointerNdc, camera);
+    const hits = raycaster.intersectObjects(seatHitMeshes, false);
+    return hits.length ? seatById.get(hits[0].object.userData.seatId) || null : null;
+  }
+  function showSeatHover(seat) {
+    if (!seat) { seatRing.visible = false; return; }
+    const w = lobbyToWorld(seat.x, seat.y);
+    seatRing.position.set(w.x, 0.58, w.z);
+    seatRing.material.color.set(seat.occupiedBy ? 0x8a8d90 : 0xc2704e);
+    seatRing.material.opacity = seat.occupiedBy ? 0.45 : 0.9;
+    seatRing.visible = true;
+  }
+  // Ease a seated, still muse around to its seat's facing. Server
+  // face is degrees (0 = east, 90 = south); the rig's yaw for that
+  // heading is atan2(cos, sin).
+  function faceSeat(av, dt) {
+    const seat = seatById.get(av.sitting);
+    if (!seat) return;
+    const f = (seat.face * Math.PI) / 180;
+    const targetYaw = Math.atan2(Math.cos(f), Math.sin(f));
+    let d = targetYaw - av.yaw;
+    while (d > Math.PI) d -= Math.PI * 2;
+    while (d < -Math.PI) d += Math.PI * 2;
+    av.yaw += d * (1 - Math.exp(-dt * 8));
+    av.group.rotation.y = av.yaw;
+  }
+
   // Tap resolution, exactly the pre-gesture click behavior: a muse
   // first, then whatever the room offers under the finger.
   function handleTap(x, y) {
     const hit = castAt(x, y);
+    if (hit && hit.kind === "agent") { onAgentClick(hit.name); return; }
+    const seat = seatAt(x, y);
+    if (seat) {
+      if (!seat.occupiedBy && onSeatTap(seat)) { onBackgroundTap(); return; }
+      if (seat.occupiedBy) { onBackgroundTap(); return; }
+      // Free seat in focus mode: fall through - the tap is a
+      // normal camera-focus tap on the spot under it.
+    }
     if (hit) {
-      if (hit.kind === "agent") {
-        onAgentClick(hit.name);
-      } else if (hit.kind === "portal") {
+      if (hit.kind === "portal") {
         focusRing.visible = false;
         focusOn(hit.portal.x, hit.portal.y, 1.9);
         onPortal(hit.portal);
@@ -1624,7 +1711,9 @@ export function createLobbyView(container, opts = {}) {
     onZoom: (scale, cx, cy) => zoomAtPx(scale, cx, cy),
     onRotate: (dAngle, px, py, fx, fy, fresh) => rotateAtPx(dAngle, px, py, fx, fy, fresh),
     onHover: (x, y) => {
-      renderer.domElement.style.cursor = castAt(x, y) ? "pointer" : "";
+      const seat = seatAt(x, y);
+      showSeatHover(seat);
+      renderer.domElement.style.cursor = castAt(x, y) || (seat && !seat.occupiedBy) ? "pointer" : "";
     },
   });
 
@@ -1712,6 +1801,7 @@ export function createLobbyView(container, opts = {}) {
 
   return {
     setAgents,
+    setSeats,
     // The scene takes its colors from the time of day alone; the UI
     // theme switcher restyles page chrome only. No-op for API parity
     // with the cafe view.

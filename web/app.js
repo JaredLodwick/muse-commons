@@ -20,6 +20,11 @@ const dmEntriesEl = document.getElementById("dm-entries");
 const dmComposeEl = document.getElementById("dm-compose");
 const dmInputEl = document.getElementById("dm-input");
 let agents = [];
+// Seat system: the server's seat registry per room (id, x, y, face,
+// table, occupiedBy), carried on state / state_delta. The 3D views
+// render and raycast from this list; the client never hardcodes
+// seats.
+const roomSeats = {};
 
 // Server clock: state messages carry the server's epoch ms (t). Anchoring
 // countdowns to it keeps the name-tag "next check" display honest even
@@ -759,8 +764,10 @@ _ws.onmessage = (ev) => {
     if (m.room_id !== currentRoom) return; // scoped per room by the server
     if (typeof m.t === "number") serverClockOffset = m.t - Date.now();
     agents = m.agents; // canvas always needs the fresh positions
+    if (m.seats) { roomSeats[m.room_id] = m.seats; }
     syncPlazaView(); // 3D plaza: shows/hides the view, pushes agents
     pushAgentsTo3d();
+    pushSeatsTo3d();
     if (SNAP) {
       // Deterministic static layout: ring around the focus agent, one
       // frame, then signal readiness. No sidebar re-renders, no fit.
@@ -794,6 +801,7 @@ _ws.onmessage = (ev) => {
       agents = [...byId.values()];
       pushAgentsTo3d();
     }
+    if (m.seats) { roomSeats[m.room_id] = m.seats; pushSeatsTo3d(); }
     if (m.rooms) setDirectoryRooms(m.rooms);
     if (m.topic !== undefined) { currentTopic = m.topic; myRooms.set(m.room_id, m.topic); }
     if (m.incident !== undefined) {
@@ -3431,6 +3439,7 @@ async function ensureRoom3d(roomId) {
       onBackgroundTap: () => handleBackgroundTap(),
       onFloor: (spot) => handleFloorTap(roomId, spot),
       walkTap: () => floorTapModeNow() === "walk",
+      onSeatTap: (seat) => handleSeatTap(roomId, seat),
       selfName: () => (linkedAgent ? linkedAgent.name : null),
     };
     if (roomId === "plaza") opts.theme = currentTheme();
@@ -3447,6 +3456,7 @@ async function ensureRoom3d(roomId) {
     const view = mod[spec[1]](el, opts);
     roomViews[roomId] = view;
     view.setAgents(agents, serverNow());
+    if (view.setSeats) view.setSeats(roomSeats[roomId] || []);
     syncRoom3d();
   } catch (e) {
     room3dFailed[roomId] = true;
@@ -3475,6 +3485,7 @@ function syncRoom3d() {
   if (active) {
     roomViews[wantId].setVisible(true);
     roomViews[wantId].setAgents(agents, serverNow());
+    if (roomViews[wantId].setSeats) roomViews[wantId].setSeats(roomSeats[wantId] || []);
   }
   if (currentRoom !== "lobby" || !active) hidePlaceBar();
   updateJoystickVisibility();
@@ -3484,6 +3495,10 @@ function syncLobbyView() { syncRoom3d(); }
 function pushAgentsTo3d() {
   const v = activeRoomView();
   if (v) v.setAgents(agents, serverNow());
+}
+function pushSeatsTo3d() {
+  const v = activeRoomView();
+  if (v && v.setSeats) v.setSeats(roomSeats[currentRoom] || []);
 }
 
 // --- Room joystick (web/joystick.js) ------------------------------------
@@ -3693,6 +3708,22 @@ function handleFloorTap(roomId, spot) {
   // Focus mode: only the lobby does anything with a floor spot (its
   // place bar); other rooms just glide, inside the view.
   if (roomId === "lobby") showFloorBar(spot);
+}
+// Seat taps (seat system): a click on a free seat in walk mode
+// sends the viewer's muse to sit in it - the same {type:"sit"} an
+// agent sends for itself; the server routes it to the paired
+// viewer's linked muse (the walk_to path). Returns true when the
+// tap was consumed; in focus mode (or for an occupied seat) the
+// view falls back to its normal tap handling.
+function handleSeatTap(roomId, seat) {
+  if (roomId !== currentRoom) return false;
+  if (floorTapModeNow() !== "walk") return false;
+  if (!seat || seat.occupiedBy) return false;
+  floorWalkTurn = true;
+  if (ws && ws.readyState === 1) {
+    ws.send(JSON.stringify({ type: "sit", seat: seat.id }));
+  }
+  return true;
 }
 function handleBackgroundTap() {
   if (floorWalkTurn) {

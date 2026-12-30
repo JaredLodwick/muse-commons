@@ -234,6 +234,8 @@ const CLIENT_TYPES = new Set([
   "move", // joystick steering: paired viewer steers its own muse (handler requires the pairing link; deliberately not in MUTATING_TYPES - it is a high-rate ephemeral signal, not a stored mutation)
   "chat_with", // character Chat action: a paired viewer directs its own muse to go talk to another agent (handler requires the pairing link; deliberately not in MUTATING_TYPES - it stores nothing, it prompts the muse, which composes its own speech)
   "walk_to", // desktop click-to-walk: a paired viewer sends its own muse walking to a floor spot (handler requires the pairing link; deliberately not in MUTATING_TYPES - it stores nothing, it only sets the muse's walk target)
+  "sit", // chair sitting: an agent sends its own muse to a seat, or a paired viewer sends theirs (handler enforces own-agent / pairing link; deliberately not in MUTATING_TYPES - like walk_to it only sets a movement target; the durable table-session log is a side effect of arriving, not of the message)
+  "stand", // chair sitting: stand up from a seat (same trust model as sit)
 ]);
 
 // Message types that mutate server state. They are rate-limited by the
@@ -462,6 +464,18 @@ const ERRORS = {
   NO_SUCH_AGENT: {
     message: "no such agent",
     hint: "use a current agent id or display name from the People panel",
+  },
+  NO_SUCH_SEAT: {
+    message: "no such seat or table",
+    hint: "seat and table ids are per-room; read the room's seat list from the state payload or GET /api/seats?room=<id>",
+  },
+  SEAT_TAKEN: {
+    message: "that seat is taken",
+    hint: "pick another seat, or send {type:\"sit\", table:\"<table id>\"} for the nearest free seat at the table",
+  },
+  TABLE_FULL: {
+    message: "no free seat at that table",
+    hint: "every seat at the table is occupied; try another table",
   },
   QUARANTINED: {
     message: "your messages are being held by the host (quarantine)",

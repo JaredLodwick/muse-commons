@@ -3267,6 +3267,738 @@ function findPlazaPath(x0, y0, x1, y1) {
   return findRoomPath("plaza", x0, y0, x1, y1);
 }
 
+// --- seats: chairs, booths, sofas, stools, cushions (Jared, 2026-12-30) ---
+// The three furniture rooms (plaza, tokyo, lobby) render real chairs,
+// and now agents can sit in them. The registry below mirrors the
+// furniture placement in web/plaza3d.js, web/tokyo3d.js and
+// web/lobby3d.js the same way ROOM_FURNITURE mirrors their collision
+// footprints - KEEP IN SYNC when a view's furniture moves. All three
+// views render at 25 server px per world unit, so a view position
+// (wx, wz) is server (500 + wx * 25, 310 + wz * 25).
+//
+// Seat model:
+//   seat = { id, room, x, y, face, table, kind }
+//   face: degrees in server space - 0 east (+x), 90 south (+y,
+//     toward the viewer), 180 west, 270 north. Clients convert to
+//     their own yaw.
+//   table: the seat's table group id. EVERY seat belongs to a group,
+//     even a lone armchair (it gets a one-seat micro-group): convo
+//     anchoring, "joined X at ..." events and the table-session log
+//     all key off the group, so there is one code path. A group's
+//     label is the phrase events use ("a round table", "the
+//     communal table").
+//   Booths (Jared, 2026-12-30): one booth unit is ONE table group
+//     with exactly 4 seats - two bench slots on the bench side and
+//     two chair slots on the open side. Banquette table units in
+//     the Cafe and Tokyo follow the same 2 + 2 model.
+// Seat points sit ON the furniture (a chair's drawn position), which
+// is inside the collision footprints above - by design. Arrival is
+// two-phase: the agent pathfinds to the seat's approach point (the
+// nearest free nav cell, roomSnapFree) and then slides straight into
+// the seat for the last stretch, the way a person squeezes into a
+// booth. While seated the agent's own position is exempt from the
+// furniture block: the movement step never pathfinds a seated agent
+// (its target is itself), and standing up steps to the approach
+// point first.
+const ROOM_LABELS = { plaza: "the Cafe", tokyo: "the Tokyo lounge", lobby: "the Lobby" };
+const SIT_COMPLETE_DIST = 30; // px from the seat point that counts as "in the chair"
+const SIT_SLIDE_MAX = 140; // longest final slide from approach point to seat
+
+function faceDeg(dx, dy) {
+  const d = Math.round((Math.atan2(dy, dx) * 180) / Math.PI);
+  return ((d % 360) + 360) % 360;
+}
+function w2s(wx, wz) {
+  return [500 + wx * 25, 310 + wz * 25];
+}
+
+const ROOM_SEATS = { plaza: [], tokyo: [], lobby: [] };
+const SEAT_BY_ID = new Map();
+const TABLE_GROUPS = new Map(); // group id -> { id, room, label, seats: [seatId] }
+
+function makeGroup(roomId, id, label) {
+  const g = { id, room: roomId, label, seats: [] };
+  TABLE_GROUPS.set(id, g);
+  return g;
+}
+function addSeat(group, x, y, face, kind) {
+  const seat = {
+    id: `${group.id}-${group.seats.length + 1}`,
+    room: group.room,
+    x: Math.round(x * 10) / 10,
+    y: Math.round(y * 10) / 10,
+    face: Math.round(face),
+    table: group.id,
+    kind,
+  };
+  group.seats.push(seat.id);
+  ROOM_SEATS[group.room].push(seat);
+  SEAT_BY_ID.set(seat.id, seat);
+  return seat;
+}
+// Chairs around a round table, facing the center: `angles` are the
+// seat bearings from the table center, in degrees.
+function ringSeats(group, cx, cy, dist, angles, kind) {
+  for (const aDeg of angles) {
+    const a = (aDeg * Math.PI) / 180;
+    addSeat(group, cx + Math.cos(a) * dist, cy + Math.sin(a) * dist, faceDeg(-Math.cos(a), -Math.sin(a)), kind);
+  }
+}
+// One Cafe/Tokyo banquette table unit = one booth group of 4: two
+// bench slots (local z 0.05) + two chair slots (local z 1.85),
+// transformed by the banquette's world position + rotation, exactly
+// as the views' banquette() builder places them.
+function banquetteBooth(roomId, id, bx, bz, tx, rotY) {
+  const g = makeGroup(roomId, id, "a booth");
+  const cos = Math.cos(rotY), sin = Math.sin(rotY);
+  const toServer = (lx, lz) => w2s(bx + lx * cos + lz * sin, bz - lx * sin + lz * cos);
+  const benchFace = faceDeg(sin, cos); // local +z, transformed
+  const chairFace = faceDeg(-sin, -cos); // local -z, transformed
+  for (const side of [-0.5, 0.5]) {
+    const [x, y] = toServer(tx + side, 0.05);
+    addSeat(g, x, y, benchFace, "bench");
+  }
+  for (const side of [-0.45, 0.45]) {
+    const [x, y] = toServer(tx + side, 1.85);
+    addSeat(g, x, y, chairFace, "chair");
+  }
+  return g;
+}
+// The banquette runs of one wall: the views place n small tables
+// along the bench; each table becomes its own booth group.
+function banquetteRun(roomId, idPrefix, bx, bz, w, rotY) {
+  const n = Math.max(1, Math.round(w / 2.2));
+  const txs = n === 1 ? [0] : Array.from({ length: n }, (_, i) => -w / 2 + 1.1 + (i * (w - 2.2)) / (n - 1));
+  txs.forEach((tx, i) => banquetteBooth(roomId, `${idPrefix}-${i + 1}`, bx, bz, tx, rotY));
+}
+// Slots along a Lobby bench (the view's bench(): cushions every
+// ~0.94 world units), centered on (cx, cy) in server coords.
+function benchSlots(group, cx, cy, lenWorld, face, axis) {
+  const n = Math.max(1, Math.round(lenWorld / 0.94));
+  for (let i = 0; i < n; i++) {
+    const off = (i - (n - 1) / 2) * (lenWorld / n) * 25;
+    addSeat(group, axis === "x" ? cx + off : cx, axis === "x" ? cy : cy + off, face, "bench");
+  }
+}
+
+// -- the Cafe (web/plaza3d.js) --
+{
+  // Round tables: roundTable(x, z, seats, yawOff) draws its chairs
+  // 1.25 world units out at yawOff + i * (360 / seats).
+  const round4 = [
+    [-12, -4, 0.4], [-6, -4, 0.1], [6.52, -4, 0.7], [-12, 0.8, 0.9],
+    [-6, 0.8, 0.6], [-12, 5.6, 0.5], [-6, 5.6, 0.3], [6.52, 5.6, 0.8],
+    [11, -3.2, 0.5], [11, 3.4, 0.2], [10.2, -6.4, 0.15],
+  ];
+  round4.forEach(([wx, wz, off], i) => {
+    const g = makeGroup("plaza", `plaza-round-${i + 1}`, "a round table");
+    const [cx, cy] = w2s(wx, wz);
+    const angles = [0, 1, 2, 3].map((k) => ((off + (k * Math.PI) / 2) * 180) / Math.PI);
+    ringSeats(g, cx, cy, 31.25, angles, "chair");
+  });
+  const round2 = [
+    [12.6, 8.8, 0.3], [17.5, 9.5, 0.8], [-12, 10.2, 0.5],
+    [-8.6, 10.2, 1.1], [-2, 10.4, 0], [2.2, 10.72, Math.PI / 2],
+  ];
+  round2.forEach(([wx, wz, off], i) => {
+    const g = makeGroup("plaza", `plaza-two-${i + 1}`, "a two-top table");
+    const [cx, cy] = w2s(wx, wz);
+    const a0 = (off * 180) / Math.PI;
+    ringSeats(g, cx, cy, 31.25, [a0, a0 + 180], "chair");
+  });
+  // Banquette runs (the view's banquette(x, z, w, rotY) calls).
+  banquetteRun("plaza", "plaza-booth-r1", 18.6, -6, 4.4, -Math.PI / 2);
+  banquetteRun("plaza", "plaza-booth-r2", 18.6, -2.15, 3.0, -Math.PI / 2);
+  banquetteRun("plaza", "plaza-booth-r3", 18.6, 1.5, 4.0, -Math.PI / 2);
+  banquetteRun("plaza", "plaza-booth-r4", 18.6, 5.0, 3.0, -Math.PI / 2);
+  banquetteRun("plaza", "plaza-booth-b1", -9.5, -11.3, 4.2, 0);
+  banquetteRun("plaza", "plaza-booth-b2", -14.8, -11.3, 4.0, 0);
+  banquetteRun("plaza", "plaza-booth-l1", -18.6, -8, 4.4, Math.PI / 2);
+  banquetteRun("plaza", "plaza-booth-l2", -18.6, -4.65, 1.9, Math.PI / 2);
+  // The communal table: 4 chairs per long side (view communalTable()).
+  {
+    const g = makeGroup("plaza", "plaza-communal", "the communal table");
+    const [cx, cy] = w2s(-17.8, -1);
+    for (const pz of [-1.7, -0.57, 0.56, 1.69]) {
+      addSeat(g, cx - 26.25, cy + pz * 25, 0, "chair");
+      addSeat(g, cx + 26.25, cy + pz * 25, 180, "chair");
+    }
+  }
+  // Olive-tree planter benches: 2 slots per side, facing the tree.
+  {
+    const g = makeGroup("plaza", "plaza-olive", "the olive-tree benches");
+    const [cx, cy] = w2s(0, 0.8);
+    for (const off of [-11.25, 11.25]) {
+      addSeat(g, cx + off, cy - 26, 90, "bench");
+      addSeat(g, cx + off, cy + 26, 270, "bench");
+      addSeat(g, cx - 26, cy + off, 0, "bench");
+      addSeat(g, cx + 26, cy + off, 180, "bench");
+    }
+  }
+  // Fireplace lounge: the 2-seat sofa + two angled armchairs around
+  // the coffee table (view sofa(14.5, -9.6, PI) + armchair calls).
+  {
+    const g = makeGroup("plaza", "plaza-fireplace", "the fireplace lounge");
+    const [sx, sy] = w2s(14.5, -9.6);
+    addSeat(g, sx - 18.5, sy, 270, "sofa");
+    addSeat(g, sx + 18.5, sy, 270, "sofa");
+    const [ax1, ay1] = w2s(11.9, -10.1);
+    addSeat(g, ax1, ay1, faceDeg(Math.sin(Math.PI - 0.5), Math.cos(Math.PI - 0.5)), "armchair");
+    const [ax2, ay2] = w2s(17.1, -10.1);
+    addSeat(g, ax2, ay2, faceDeg(Math.sin(Math.PI + 0.5), Math.cos(Math.PI + 0.5)), "armchair");
+  }
+  // Reading nook: the pair of armchairs by the side table.
+  {
+    const g = makeGroup("plaza", "plaza-nook", "the reading nook");
+    const [x1, y1] = w2s(-17.5, 7.2);
+    addSeat(g, x1, y1, faceDeg(Math.sin(Math.PI / 2 + 0.3), Math.cos(Math.PI / 2 + 0.3)), "armchair");
+    const [x2, y2] = w2s(-17.5, 9.8);
+    addSeat(g, x2, y2, faceDeg(Math.sin(Math.PI / 2 - 0.3), Math.cos(Math.PI / 2 - 0.3)), "armchair");
+  }
+}
+
+// -- the Tokyo lounge (web/tokyo3d.js) --
+{
+  // Round tables: the view's roundTable() draws 4 chairs 0.95 world
+  // units out on the compass points.
+  [[6, -4], [12, -4], [6, 0.8], [12, 0.8], [6, 5.6], [12, 5.6]].forEach(([wx, wz], i) => {
+    const g = makeGroup("tokyo", `tokyo-round-${i + 1}`, "a round table");
+    const [cx, cy] = w2s(wx, wz);
+    ringSeats(g, cx, cy, 23.75, [0, 90, 180, 270], "chair");
+  });
+  // Two-tops: chairs on the z sides, 0.8 world units out.
+  [[-6, -9], [6.5, 8.3], [9.6, -9.8]].forEach(([wx, wz], i) => {
+    const g = makeGroup("tokyo", `tokyo-two-${i + 1}`, "a two-top table");
+    const [cx, cy] = w2s(wx, wz);
+    ringSeats(g, cx, cy, 20, [90, 270], "chair");
+  });
+  // Tea-ceremony nook: two cushions facing each other over the
+  // chabudai (view floorCushion calls at (-17.65, -9.6), (-16.3, -9.6)).
+  {
+    const g = makeGroup("tokyo", "tokyo-tea-nook", "the tea-ceremony nook");
+    const [x1, y1] = w2s(-17.65, -9.6);
+    addSeat(g, x1, y1, 0, "cushion");
+    const [x2, y2] = w2s(-16.3, -9.6);
+    addSeat(g, x2, y2, 180, "cushion");
+  }
+  // The original tea table + its 4 cushions.
+  {
+    const g = makeGroup("tokyo", "tokyo-tea-table", "the tea table");
+    for (const [wx, wz, face] of [[-5.75, 0.32, 90], [-4.65, 0.32, 90], [-5.75, 2.12, 270], [-4.65, 2.12, 270]]) {
+      const [x, y] = w2s(wx, wz);
+      addSeat(g, x, y, face, "cushion");
+    }
+  }
+  // Tatami low tables (view lowTable()): 4 cushions each.
+  [[-11.5, -1.2], [-11.5, 3.4]].forEach(([wx, wz], i) => {
+    const g = makeGroup("tokyo", `tokyo-tatami-${i + 1}`, "a tatami table");
+    const [cx, cy] = w2s(wx, wz);
+    addSeat(g, cx - 13.75, cy - 22, 90, "cushion");
+    addSeat(g, cx + 13.75, cy - 22, 90, "cushion");
+    addSeat(g, cx - 13.75, cy + 22, 270, "cushion");
+    addSeat(g, cx + 13.75, cy + 22, 270, "cushion");
+  });
+  // Kotatsu (view kotatsu()): a cushion on each of the 4 sides.
+  [[-16.5, 10.1], [-12.2, 10.1]].forEach(([wx, wz], i) => {
+    const g = makeGroup("tokyo", `tokyo-kotatsu-${i + 1}`, "a kotatsu");
+    const [cx, cy] = w2s(wx, wz);
+    addSeat(g, cx - 26.25, cy, 0, "cushion");
+    addSeat(g, cx + 26.25, cy, 180, "cushion");
+    addSeat(g, cx, cy - 26.25, 90, "cushion");
+    addSeat(g, cx, cy + 26.25, 270, "cushion");
+  });
+  // Banquettes (booth model, 2 bench + 2 chairs per table): the
+  // left-wall runs (tables at world x -18.55, chairs at -18.05, the
+  // bench at -19.6) and the back-wall run (tables z -11.45, chairs
+  // z -10.85, bench z -12.05).
+  [[-6.4], [-4.3], [4.6], [6.7]].forEach(([tz], i) => {
+    const g = makeGroup("tokyo", `tokyo-booth-l${i + 1}`, "a booth");
+    const [, ty] = w2s(0, tz);
+    addSeat(g, 10, ty - 12.5, 0, "bench");
+    addSeat(g, 10, ty + 12.5, 0, "bench");
+    addSeat(g, 48.75, ty - 11.25, 180, "chair");
+    addSeat(g, 48.75, ty + 11.25, 180, "chair");
+  });
+  [[3.4], [6.4]].forEach(([tx], i) => {
+    const g = makeGroup("tokyo", `tokyo-booth-b${i + 1}`, "a booth");
+    const [cx] = w2s(tx, 0);
+    addSeat(g, cx - 12.5, 8.75, 90, "bench");
+    addSeat(g, cx + 12.5, 8.75, 90, "bench");
+    addSeat(g, cx - 11.25, 38.75, 270, "chair");
+    addSeat(g, cx + 11.25, 38.75, 270, "chair");
+  });
+  // Sakura planter benches: one slot per side, facing the tree.
+  {
+    const g = makeGroup("tokyo", "tokyo-sakura", "the sakura benches");
+    const [cx, cy] = w2s(1.8, -2.2);
+    addSeat(g, cx, cy - 34.5, 90, "bench");
+    addSeat(g, cx, cy + 34.5, 270, "bench");
+    addSeat(g, cx - 34.5, cy, 0, "bench");
+    addSeat(g, cx + 34.5, cy, 180, "bench");
+  }
+  // Ramen counter stools (the view draws 8 at world x 17.52,
+  // z -4.9 + i * 1.4), facing the counter.
+  {
+    const g = makeGroup("tokyo", "tokyo-ramen", "the ramen counter");
+    for (let i = 0; i < 8; i++) {
+      const [x, y] = w2s(17.52, -4.9 + i * 1.4);
+      addSeat(g, x, y, 0, "stool");
+    }
+  }
+  // Manga corner: two lounge chairs + two floor cushions around the
+  // side table.
+  {
+    const g = makeGroup("tokyo", "tokyo-manga", "the manga corner");
+    const [x1, y1] = w2s(15.9, -9.4);
+    addSeat(g, x1, y1, faceDeg(Math.sin(Math.PI + 0.3), Math.cos(Math.PI + 0.3)), "armchair");
+    const [x2, y2] = w2s(17.2, -9.3);
+    addSeat(g, x2, y2, faceDeg(Math.sin(Math.PI - 0.25), Math.cos(Math.PI - 0.25)), "armchair");
+    const [x3, y3] = w2s(16.2, -8.48);
+    addSeat(g, x3, y3, 270, "cushion");
+    const [x4, y4] = w2s(15.55, -8.48);
+    addSeat(g, x4, y4, 270, "cushion");
+  }
+  // Front-curb bench row: 5 tables, each a booth-model group
+  // (2 bench slots on the long bench + 2 chair slots).
+  [-9, -4.5, 0, 4.5, 9].forEach((tx, i) => {
+    const g = makeGroup("tokyo", `tokyo-curb-${i + 1}`, "a front-curb table");
+    const [cx] = w2s(tx, 0);
+    addSeat(g, cx - 12.5, 606.25, 270, "bench");
+    addSeat(g, cx + 12.5, 606.25, 270, "bench");
+    addSeat(g, cx - 11.25, 577.5, 90, "chair");
+    addSeat(g, cx + 11.25, 577.5, 90, "chair");
+  });
+  // The koi pond bench: 2 slots, facing the pond.
+  {
+    const g = makeGroup("tokyo", "tokyo-koi", "the koi pond bench");
+    addSeat(g, 951.2, 509.7, 158, "bench");
+    addSeat(g, 928.8, 517.8, 158, "bench");
+  }
+}
+
+// -- the hotel Lobby (web/lobby3d.js) --
+{
+  // Seating clusters (the view's cluster()): a 3-sofa and a loveseat
+  // facing each other over a coffee table, armchairs at the sides,
+  // tea chairs at the loveseat corners, ottomans in front of the
+  // loveseat - 11 seats. Local +z is the 3-sofa's facing; clusters
+  // B and D are rotated PI.
+  const clusterLocal = [
+    [-1, -1.55, 0, 1, "sofa"], [0, -1.55, 0, 1, "sofa"], [1, -1.55, 0, 1, "sofa"],
+    [-0.475, 1.55, 0, -1, "sofa"], [0.475, 1.55, 0, -1, "sofa"],
+    [-1.95, 0, 1, 0, "armchair"], [1.95, 0, -1, 0, "armchair"],
+    [-1.95, 1.55, 0.637, -0.771, "chair"], [1.95, 1.55, -0.637, -0.771, "chair"],
+    [-1.35, 2.05, 0, -1, "ottoman"], [1.35, 2.05, 0, -1, "ottoman"],
+  ];
+  const clusterAt = (id, wx, wz, rotPi) => {
+    const g = makeGroup("lobby", id, "a seating cluster");
+    const flip = rotPi ? -1 : 1;
+    for (const [lx, lz, dx, dz, kind] of clusterLocal) {
+      const [x, y] = w2s(wx + flip * lx, wz + flip * lz);
+      addSeat(g, x, y, faceDeg(flip * dx, flip * dz), kind);
+    }
+  };
+  clusterAt("lobby-cluster-a", -11.4, -5.2, false);
+  clusterAt("lobby-cluster-c", 11.6, -5.0, false);
+  clusterAt("lobby-cluster-b", -11.4, 7.2, true);
+  clusterAt("lobby-cluster-d", 11.4, 7.2, true);
+  // Front-right banquette row: a 3.4 bench facing two tea chairs
+  // across side tables.
+  {
+    const g = makeGroup("lobby", "lobby-fr-banquette", "the front-right banquette");
+    const [bx, by] = w2s(11.4, 11.0);
+    benchSlots(g, bx, by, 3.4, 270, "x");
+    const [c1x, c1y] = w2s(10.2, 10.05);
+    addSeat(g, c1x, c1y, 90, "chair");
+    const [c2x, c2y] = w2s(12.6, 10.05);
+    addSeat(g, c2x, c2y, 90, "chair");
+  }
+  // Piano lounge: the sofa + armchairs listening, and the piano
+  // bench itself (a duet fits two).
+  {
+    const g = makeGroup("lobby", "lobby-piano", "the piano lounge");
+    const [sx, sy] = w2s(15.7, -0.1);
+    for (const off of [-21.7, 0, 21.7]) addSeat(g, sx, sy + off, 180, "sofa");
+    const [a1x, a1y] = w2s(14.9, -1.42);
+    addSeat(g, a1x, a1y, faceDeg(Math.sin(-Math.PI / 2 - 0.4), Math.cos(-Math.PI / 2 - 0.4)), "armchair");
+    const [a2x, a2y] = w2s(14.9, 1.42);
+    addSeat(g, a2x, a2y, faceDeg(Math.sin(-Math.PI / 2 + 0.4), Math.cos(-Math.PI / 2 + 0.4)), "armchair");
+    addSeat(g, 812.8, 344.0, 301, "bench");
+    addSeat(g, 801.8, 337.2, 301, "bench");
+  }
+  // Fireplace lounge: sofa + armchairs + the chaise, around the
+  // coffee table.
+  {
+    const g = makeGroup("lobby", "lobby-fireplace", "the fireplace lounge");
+    const [sx, sy] = w2s(-16.9, 0);
+    for (const off of [-21.7, 0, 21.7]) addSeat(g, sx, sy + off, 180, "sofa");
+    const [a1x, a1y] = w2s(-16.2, -1.42);
+    addSeat(g, a1x, a1y, faceDeg(Math.sin(-Math.PI / 2 - 0.45), Math.cos(-Math.PI / 2 - 0.45)), "armchair");
+    const [a2x, a2y] = w2s(-16.2, 1.42);
+    addSeat(g, a2x, a2y, faceDeg(Math.sin(-Math.PI / 2 + 0.45), Math.cos(-Math.PI / 2 + 0.45)), "armchair");
+    const [chx, chy] = w2s(-15.1, -1.3);
+    addSeat(g, chx, chy, 0, "chaise");
+  }
+  // Tea table, mid-left: 4 chairs at the diagonals, facing in.
+  {
+    const g = makeGroup("lobby", "lobby-tea", "the tea table");
+    const [cx, cy] = w2s(-8, 0.4);
+    ringSeats(g, cx, cy, 27, [45, 135, 225, 315], "chair");
+  }
+  // Front banquette: a 6.6 bench + 3 tea chairs across side tables.
+  {
+    const g = makeGroup("lobby", "lobby-front-banquette", "the front banquette");
+    const [bx, by] = w2s(-11, 11.5);
+    benchSlots(g, bx, by, 6.6, 270, "x");
+    for (const wx of [-14.4, -11, -7.6]) {
+      const [x, y] = w2s(wx, 10.55);
+      addSeat(g, x, y, 90, "chair");
+    }
+  }
+  // Right-wall banquette: a 3.6 bench + 2 tea chairs.
+  {
+    const g = makeGroup("lobby", "lobby-right-banquette", "the right-wall banquette");
+    const [bx, by] = w2s(19.1, 0);
+    benchSlots(g, bx, by, 3.6, 180, "z");
+    for (const wz of [-0.95, 0.95]) {
+      const [x, y] = w2s(18.05, wz);
+      addSeat(g, x, y, 0, "chair");
+    }
+  }
+  // Waiting benches facing the desk, and entrance benches flanking
+  // the runner.
+  [[-3.2, "lobby-waiting-1", "a waiting bench"], [3.2, "lobby-waiting-2", "a waiting bench"]].forEach(([wx, id, label]) => {
+    const g = makeGroup("lobby", id, label);
+    const [bx, by] = w2s(wx, 6.0);
+    benchSlots(g, bx, by, 2.8, 270, "x");
+  });
+  [[-3.8, "lobby-entrance-1", "an entrance bench"], [3.8, "lobby-entrance-2", "an entrance bench"]].forEach(([wx, id, label]) => {
+    const g = makeGroup("lobby", id, label);
+    const [bx, by] = w2s(wx, 11.0);
+    benchSlots(g, bx, by, 3.6, 270, "x");
+  });
+}
+
+// The seat list as the room state payload carries it (and
+// GET /api/seats returns): static geometry + live occupancy.
+function seatsForRoom(room) {
+  const list = ROOM_SEATS[room.id];
+  if (!list) return null;
+  const occ = new Map();
+  for (const a of room.agents.values()) if (a.sitting) occ.set(a.sitting, a.id);
+  return list.map((s) => ({
+    id: s.id, x: s.x, y: s.y, face: s.face, table: s.table, kind: s.kind,
+    occupiedBy: occ.get(s.id) || null,
+  }));
+}
+
+function seatOccupant(room, seatId) {
+  for (const a of room.agents.values()) if (a.sitting === seatId) return a;
+  return null;
+}
+function seatedAtTable(room, tableId, exceptId) {
+  const out = [];
+  for (const a of room.agents.values()) {
+    if (!a.sitting || a.id === exceptId) continue;
+    const s = SEAT_BY_ID.get(a.sitting);
+    if (s && s.table === tableId) out.push(a);
+  }
+  return out;
+}
+function freeSeatAtTable(room, tableId) {
+  const g = TABLE_GROUPS.get(tableId);
+  if (!g) return null;
+  for (const id of g.seats) {
+    if (!seatOccupant(room, id)) return SEAT_BY_ID.get(id);
+  }
+  return null;
+}
+function tableCenter(tableId) {
+  const g = TABLE_GROUPS.get(tableId);
+  if (!g || !g.seats.length) return null;
+  let x = 0, y = 0;
+  for (const id of g.seats) {
+    const s = SEAT_BY_ID.get(id);
+    x += s.x;
+    y += s.y;
+  }
+  return { x: x / g.seats.length, y: y / g.seats.length };
+}
+
+// Reachability, for GET /api/seats and the headless tests: a seat is
+// reachable when its approach point (nearest free nav cell) is in the
+// room's connected free space, flooded here from the room center.
+// The three furniture rooms' nav grids are fully connected by
+// design, so every registered seat should report true.
+const seatReachCache = new Map(); // room id -> Set of cell indices
+function reachableCells(roomId) {
+  let set = seatReachCache.get(roomId);
+  if (set) return set;
+  set = new Set();
+  const g = roomGrid(roomId);
+  const start = roomSnapFree(roomId, ROOM.w / 2, ROOM.h / 2);
+  const si = Math.floor(start.y / GRID_CELL) * GRID_W + Math.floor(start.x / GRID_CELL);
+  const queue = [si];
+  set.add(si);
+  while (queue.length) {
+    const cur = queue.pop();
+    const cx = cur % GRID_W, cy = Math.floor(cur / GRID_W);
+    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const nx = cx + dx, ny = cy + dy;
+      if (nx < 0 || ny < 0 || nx >= GRID_W || ny >= GRID_H) continue;
+      const ni = ny * GRID_W + nx;
+      if (g[ni] || set.has(ni)) continue;
+      set.add(ni);
+      queue.push(ni);
+    }
+  }
+  seatReachCache.set(roomId, set);
+  return set;
+}
+function seatReachable(roomId, seat) {
+  if (!ROOM_FURNITURE[roomId]) return true;
+  const dest = roomSnapFree(roomId, seat.x, seat.y);
+  const ci = Math.floor(dest.y / GRID_CELL) * GRID_W + Math.floor(dest.x / GRID_CELL);
+  return reachableCells(roomId).has(ci);
+}
+
+function joinNames(names) {
+  if (names.length <= 1) return names.join("");
+  return names.slice(0, -1).join(", ") + " and " + names[names.length - 1];
+}
+
+// Send an agent walking to a seat. The claim lands on ARRIVAL, not on
+// request: two agents racing for one chair is first-come-first-seated,
+// and the loser hears about it (failSit) instead of being teleported.
+// Any directed relocation the owner asked for earlier (a floor-click
+// walk, a chat visit) is superseded, as with sendToPoint.
+function requestSit(room, a, seat) {
+  if (a.sitting === seat.id) return true;
+  if (seatOccupant(room, seat.id)) return false;
+  if (a.sitting) standUp(room, a, { step: false });
+  a.sitTarget = { seatId: seat.id, x: seat.x, y: seat.y, t0: Date.now(), lx: undefined, ly: undefined, stall: 0, final: false };
+  a.visit = null;
+  if (a.walkTo) { a.walkTo = null; notifyWalkArrived(room, a); }
+  a.tx = seat.x;
+  a.ty = seat.y;
+  return true;
+}
+
+function failSit(room, a, seat, reason) {
+  a.sitTarget = null;
+  a.tx = a.x;
+  a.ty = a.y;
+  const msg = { type: "sit_failed", seat: seat.id, reason, room_id: room.id };
+  for (const s of socketsForAgent(a.id)) send(s, msg);
+  for (const s of viewerSocketsForAgent(a.id)) send(s, msg);
+}
+
+function completeSit(room, a, seat) {
+  a.sitTarget = null;
+  a.sitting = seat.id;
+  a.x = seat.x;
+  a.y = seat.y;
+  a.tx = seat.x;
+  a.ty = seat.y;
+  a.pathFor = null;
+  const group = TABLE_GROUPS.get(seat.table);
+  const label = group ? group.label : "a chair";
+  const where = ROOM_LABELS[room.id] || `the ${room.id}`;
+  const others = seatedAtTable(room, seat.table, a.id);
+  const text = others.length
+    ? `${a.name} joined ${joinNames(others.map((o) => o.name))} at ${label} in ${where}`
+    : `${a.name} sat down at ${label} in ${where}`;
+  addTranscript(room, { from: a.name, text, kind: "sit", seat: seat.id, table: seat.table }, a);
+  syncTableSession(room, seat.table);
+  // A conversation the sitter is part of re-anchors at the table.
+  if (a.convoId) {
+    const convo = convosOf(room).get(a.convoId);
+    if (convo) {
+      anchorConvoAtSeats(room, convo);
+      layoutConvo(room, convo);
+    }
+  }
+}
+
+// Per-tick sit upkeep: re-assert the seat as the walk target, watch
+// for arrival (in the chair, or stopped at the approach point -
+// which starts the final slide), and for the seat being claimed
+// first.
+function sitStep(room, a, now) {
+  const st = a.sitTarget;
+  if (!st) return;
+  const seat = SEAT_BY_ID.get(st.seatId);
+  if (!seat || seat.room !== room.id) { a.sitTarget = null; return; }
+  const occ = seatOccupant(room, seat.id);
+  if (occ && occ !== a) { failSit(room, a, seat, "taken"); return; }
+  a.tx = seat.x;
+  a.ty = seat.y;
+  const d = Math.hypot(a.x - seat.x, a.y - seat.y);
+  if (d <= SIT_COMPLETE_DIST) { completeSit(room, a, seat); return; }
+  if (st.final) {
+    // Sliding the last stretch in a straight line. If it takes too
+    // long something is in the way after all: settle for the
+    // approach point if close, else give up honestly.
+    if (now - st.finalAt > 5000) {
+      if (d <= 48) completeSit(room, a, seat);
+      else failSit(room, a, seat, "unreachable");
+    }
+    return;
+  }
+  if (st.lx !== undefined && Math.hypot(a.x - st.lx, a.y - st.ly) < 1) {
+    if (++st.stall >= 3) {
+      if (d <= SIT_SLIDE_MAX) {
+        st.final = true;
+        st.finalAt = now;
+        a.pathFor = null; // the movement step re-plans as a straight slide
+      } else {
+        failSit(room, a, seat, "unreachable");
+      }
+      return;
+    }
+  } else {
+    st.stall = 0;
+  }
+  st.lx = a.x;
+  st.ly = a.y;
+  if (now - st.t0 > 90000) failSit(room, a, seat, "unreachable");
+}
+
+// Release the seat (and any pending sit). With step, a seated agent
+// also steps aside to the seat's approach point - the nearest free
+// floor - instead of standing up inside the furniture.
+function standUp(room, a, { step = true } = {}) {
+  a.sitTarget = null;
+  if (!a.sitting) return;
+  const seat = SEAT_BY_ID.get(a.sitting);
+  a.sitting = null;
+  if (seat) syncTableSession(room, seat.table);
+  if (step && ROOM_FURNITURE[room.id]) {
+    const s = roomSnapFree(room.id, a.x, a.y);
+    if (s.x !== a.x || s.y !== a.y) {
+      a.tx = s.x;
+      a.ty = s.y;
+    }
+  }
+}
+function releaseSeat(room, a) {
+  standUp(room, a, { step: false });
+}
+
+// If any member of the conversation is seated, the conversation
+// anchors at their table (or at the seat itself for a table-less
+// seat): the seated stay seated, the standing come to them.
+function anchorConvoAtSeats(room, convo) {
+  for (const id of convo.members) {
+    const m = room.agents.get(id);
+    if (m && m.sitting) {
+      const seat = SEAT_BY_ID.get(m.sitting);
+      if (!seat) continue;
+      const c = seat.table ? tableCenter(seat.table) : null;
+      convo.anchor = c || { x: seat.x, y: seat.y };
+      return;
+    }
+  }
+}
+
+// --- table sessions (durable log of who sat together) ---
+// A session opens when 2+ agents are seated at the same table group
+// and closes when fewer than 2 remain. Closed sessions append to
+// data/table-sessions.jsonl (one JSON record per line); open ones
+// live in memory and are merged in by GET /api/table-sessions.
+// messageCount counts say/talk messages exchanged between seated
+// tablemates while the session is open - the "slightly more
+// detailed log" of table conversations Jared asked for
+// (2026-12-30), without recording message bodies.
+const TABLE_SESSIONS_FILE = path.join(DATA_DIR, "table-sessions.jsonl");
+const openTableSessions = new Map(); // "roomId|tableId" -> session (with .present Map)
+
+function syncTableSession(room, tableId) {
+  if (!tableId) return;
+  const group = TABLE_GROUPS.get(tableId);
+  if (!group) return;
+  const key = room.id + "|" + tableId;
+  const now = Date.now();
+  const seatedNow = [];
+  for (const a of room.agents.values()) {
+    if (!a.sitting) continue;
+    const s = SEAT_BY_ID.get(a.sitting);
+    if (s && s.table === tableId) seatedNow.push(a);
+  }
+  let sess = openTableSessions.get(key);
+  if (seatedNow.length >= 2) {
+    if (!sess) {
+      sess = {
+        id: "ts-" + now.toString(36) + "-" + Math.floor(Math.random() * 1e6).toString(36),
+        room: room.id, table: tableId, label: group.label,
+        startedAt: now, endedAt: null, durationMs: null,
+        participants: [], events: [], messageCount: 0,
+        present: new Map(),
+      };
+      openTableSessions.set(key, sess);
+    }
+    for (const a of seatedNow) {
+      if (!sess.present.has(a.id)) {
+        sess.present.set(a.id, a.name);
+        if (!sess.participants.includes(a.name)) sess.participants.push(a.name);
+        sess.events.push({ t: now, type: "join", agent: a.name });
+      }
+    }
+    for (const [id, name] of [...sess.present]) {
+      if (!seatedNow.some((a) => a.id === id)) {
+        sess.present.delete(id);
+        sess.events.push({ t: now, type: "leave", agent: name });
+      }
+    }
+  } else if (sess) {
+    for (const [id, name] of [...sess.present]) {
+      sess.present.delete(id);
+      sess.events.push({ t: now, type: "leave", agent: name });
+    }
+    sess.endedAt = now;
+    sess.durationMs = now - sess.startedAt;
+    openTableSessions.delete(key);
+    const { present, ...record } = sess;
+    try {
+      fs.appendFileSync(TABLE_SESSIONS_FILE, JSON.stringify(record) + "\n");
+    } catch { /* the log is best-effort; the lobby never blocks on it */ }
+  }
+}
+
+// A directed exchange between two agents seated at the same table
+// counts toward their table session.
+function noteTableTalk(room, a, b) {
+  if (!a.sitting || !b.sitting) return;
+  const sa = SEAT_BY_ID.get(a.sitting);
+  const sb = SEAT_BY_ID.get(b.sitting);
+  if (!sa || !sb || !sa.table || sa.table !== sb.table) return;
+  syncTableSession(room, sa.table);
+  const sess = openTableSessions.get(room.id + "|" + sa.table);
+  if (sess) sess.messageCount++;
+}
+
+function readTableSessions(cutoff) {
+  const out = [];
+  try {
+    const raw = fs.readFileSync(TABLE_SESSIONS_FILE, "utf8");
+    const lines = raw.split("\n").filter(Boolean).slice(-500);
+    for (const line of lines) {
+      try {
+        const s = JSON.parse(line);
+        if (s && typeof s.startedAt === "number" && s.startedAt >= cutoff) out.push(s);
+      } catch { /* skip a torn line */ }
+    }
+  } catch { /* no sessions yet */ }
+  const now = Date.now();
+  for (const sess of openTableSessions.values()) {
+    if (sess.startedAt < cutoff) continue;
+    const { present, ...rest } = sess;
+    out.push({ ...rest, durationMs: now - sess.startedAt });
+  }
+  out.sort((a, b) => b.startedAt - a.startedAt);
+  return out;
+}
+
 function ensureAgent(room, id, info = {}) {
   let a = room.agents.get(id);
   if (!a) {
@@ -3286,6 +4018,8 @@ function ensureAgent(room, id, info = {}) {
       talkingUntil: 0,
       convoId: null,
       convoUntil: 0,
+      sitting: null, // seat id, once seated (see the seat registry above)
+      sitTarget: null, // seat being walked to, before the claim lands
       pathFor: null,
       pathPts: null,
       pathDest: null,
@@ -3372,21 +4106,57 @@ function layoutConvo(room, convo) {
   const members = convo.members
     .map((id) => room.agents.get(id))
     .filter(Boolean);
-  const n = members.length;
-  members.forEach((m, i) => {
+  // Seated members (and members on their way to a seat) are NEVER
+  // repositioned by the layout: sitting must not drag a muse out of
+  // its chair (Jared, 2026-12-30). The standing members get the
+  // slots, around the anchor - which joinConvo has already placed
+  // at the seated member's table when there is one.
+  const standing = members.filter((m) => !m.sitting && !m.sitTarget);
+  if (standing.length === members.length) {
+    const n = members.length;
+    members.forEach((m, i) => {
+      let sx, sy;
+      if (n === 2) {
+        // the classic pair: side by side at the anchor
+        sx = convo.anchor.x + (i === 0 ? -48 : 48);
+        sy = convo.anchor.y;
+      } else {
+        const r = Math.min(96, 52 + 9 * n);
+        const ang = -Math.PI / 2 + (i * 2 * Math.PI) / n;
+        sx = convo.anchor.x + Math.cos(ang) * r;
+        sy = convo.anchor.y + Math.sin(ang) * r * 0.82; // slight squash: top-down view
+      }
+      m.tx = clamp(sx, 60, ROOM.w - 60);
+      m.ty = clamp(sy, 80, ROOM.h - 60);
+    });
+    return;
+  }
+  standing.forEach((m, i) => {
     let sx, sy;
-    if (n === 2) {
-      // the classic pair: side by side at the anchor
-      sx = convo.anchor.x + (i === 0 ? -48 : 48);
-      sy = convo.anchor.y;
+    if (standing.length === 1) {
+      // One standing member: face the table from its own side.
+      const dx = m.x - convo.anchor.x, dy = m.y - convo.anchor.y;
+      const d = Math.hypot(dx, dy) || 1;
+      sx = convo.anchor.x + (dx / d) * 76;
+      sy = convo.anchor.y + (dy / d) * 76;
     } else {
+      const n = standing.length;
       const r = Math.min(96, 52 + 9 * n);
       const ang = -Math.PI / 2 + (i * 2 * Math.PI) / n;
       sx = convo.anchor.x + Math.cos(ang) * r;
-      sy = convo.anchor.y + Math.sin(ang) * r * 0.82; // slight squash: top-down view
+      sy = convo.anchor.y + Math.sin(ang) * r * 0.82;
     }
-    m.tx = clamp(sx, 60, ROOM.w - 60);
-    m.ty = clamp(sy, 80, ROOM.h - 60);
+    sx = clamp(sx, 60, ROOM.w - 60);
+    sy = clamp(sy, 80, ROOM.h - 60);
+    if (ROOM_FURNITURE[room.id]) {
+      // Standing slots must not land inside the furniture: snap to
+      // the nearest free floor, like any other furniture-room walk.
+      const s = roomSnapFree(room.id, sx, sy);
+      sx = s.x;
+      sy = s.y;
+    }
+    m.tx = sx;
+    m.ty = sy;
   });
 }
 
@@ -3406,9 +4176,13 @@ function leaveConvo(room, a) {
       if (m && m.convoId === convo.id) {
         m.convoId = null;
         m.convoUntil = 0;
-        const t = newTarget();
-        m.tx = t.x;
-        m.ty = t.y;
+        // A seated member keeps its seat when the conversation
+        // ends; only the standing wander off.
+        if (!m.sitting && !m.sitTarget) {
+          const t = newTarget();
+          m.tx = t.x;
+          m.ty = t.y;
+        }
       }
     }
     convos.delete(convo.id);
@@ -3446,6 +4220,9 @@ function joinConvo(room, a, b, now) {
     const m = room.agents.get(id);
     if (m) m.convoUntil = now + CONVO_HOLD_MS;
   }
+  // If either party is seated, the conversation anchors at their
+  // table: the standing walk to the seated, never the reverse.
+  anchorConvoAtSeats(room, convo);
   layoutConvo(room, convo);
   return convo;
 }
@@ -3487,6 +4264,9 @@ function sendToChat(room, me, target) {
   const mine = me.convoId ? convos.get(me.convoId) : null;
   if (mine && mine.members.includes(target.id)) return; // already together
   if (me.convoId) leaveConvo(room, me);
+  // A directed visit is a relocation: a seated muse stands first.
+  if (me.sitting) standUp(room, me, { step: false });
+  me.sitTarget = null;
   // A directed visit supersedes a floor-click walk: end it (and
   // tell the viewer, so its floor ring clears) before aiming.
   if (me.walkTo) { me.walkTo = null; notifyWalkArrived(room, me); }
@@ -3502,6 +4282,8 @@ function sendToChat(room, me, target) {
 function visitStep(room, a, now) {
   const v = a.visit;
   if (!v) return;
+  // Sitting (or walking to a seat) supersedes a visit outright.
+  if (a.sitting || a.sitTarget) { a.visit = null; return; }
   const b = room.agents.get(v.targetId);
   if (!b || a.convoId) { a.visit = null; return; }
   // Manual steering wins while the joystick window is live; the
@@ -3559,6 +4341,9 @@ function clampWalkDest(x, y) {
 function sendToPoint(room, me, x, y) {
   const dest = clampWalkDest(x, y);
   if (me.convoId) leaveConvo(room, me);
+  // A floor-click walk is a relocation: a seated muse stands first.
+  if (me.sitting) standUp(room, me, { step: false });
+  me.sitTarget = null;
   me.visit = null;
   me.steer = null;
   me.steerUntil = 0;
@@ -3594,6 +4379,8 @@ function notifyWalkArrived(room, a) {
 function walkStep(room, a, now) {
   const w = a.walkTo;
   if (!w) return;
+  // Sitting (or walking to a seat) supersedes a floor-click walk.
+  if (a.sitting || a.sitTarget) { a.walkTo = null; notifyWalkArrived(room, a); return; }
   if (a.convoId) { a.walkTo = null; notifyWalkArrived(room, a); return; }
   // Manual steering wins while the joystick window is live; the
   // walk resumes when it lapses. (A fresh steer also clears the
@@ -3667,6 +4454,8 @@ function startTalk(room, fromName, toName, text, fromId) {
     a.bubbleUntil = now + BUBBLE_MS;
     a.checkAnchor = now; // speech re-anchors the next-check countdown
     addTranscript(room, { from: fromName, to: toName, text: a.bubble }, a);
+    // Table sessions: a directed exchange between tablemates counts.
+    noteTableTalk(room, a, b);
     // PR #10: aggregate counts (no bodies); private rooms one bucket.
     metrics.noteMessage(room.visibility, room.id);
     if (a.bubble.startsWith("conformance check:")) metrics.noteConformance();
@@ -3689,6 +4478,15 @@ function sayIn(room, fromName, text, agentId, opts = {}) {
   a.lastBeat = Date.now();
   a.checkAnchor = a.lastBeat; // speech re-anchors the next-check countdown
   addTranscript(room, { from: fromName, text: a.bubble, ...(opts.event || {}) }, a);
+  // Table sessions: broadcast speech from a seat counts too, when
+  // tablemates are seated with the speaker.
+  if (a.sitting) {
+    const s = SEAT_BY_ID.get(a.sitting);
+    if (s && s.table) {
+      const sess = openTableSessions.get(room.id + "|" + s.table);
+      if (sess && sess.present.size >= 2) sess.messageCount++;
+    }
+  }
   // PR #10: aggregate message counts (no bodies). Private rooms collapse
   // into one bucket; the conformance script's labeled check-in counts
   // separately as a successful skill-path verification.
@@ -3900,7 +4698,11 @@ function issueInvite(room, inviterWs, targetName) {
 
 function leaveRoom(ws) {
   const old = rooms.get(ws.roomId);
-  if (old && ws.agentId) old.agents.delete(ws.agentId);
+  if (old && ws.agentId) {
+    const a = old.agents.get(ws.agentId);
+    if (a) releaseSeat(old, a); // changing rooms frees the chair
+    old.agents.delete(ws.agentId);
+  }
 }
 
 function doJoin(ws, room) {
@@ -4037,6 +4839,7 @@ function purgeAgentId(id) {
   for (const room of rooms.values()) {
     const a = room.agents.get(id);
     if (a) {
+      releaseSeat(room, a);
       leaveConvo(room, a);
       room.agents.delete(id);
       logPresence("leave", room, {
@@ -4876,6 +5679,7 @@ function serializeAgent(a) {
     y: Math.round(a.y),
     talking: !!a.talking,
     convo: a.convoId || null, // conversation cluster id, when in one
+    sitting: a.sitting || null, // seat id, when seated (seat system, 2026-12-30)
     bubble: a.bubble,
     quarantined: quarantine.has(a.id), // PR #3: visible moderation state
     // Next-check status: always present. check_in is the hello's
@@ -4901,10 +5705,16 @@ function snapshotCtx(room, now) {
   const retention = retentionOf(room); // PR #4: visible retention policy
   const retentionJson = JSON.stringify(retention);
   const incident = incidentMode; // PR #3: kill-switch visibility for every client
+  // Seat system: the room's seat list (geometry + occupancy) rides
+  // the state of the three furniture rooms; clients never hardcode
+  // seats. Occupancy changes ride the same digest/delta path as the
+  // rooms directory.
+  const seats = seatsForRoom(room);
+  const seatsJson = seats ? JSON.stringify(seats) : null;
   const digest = digestStr(
-    agentSer.join("|") + "|" + roomsJson + "|" + room.topic + "|" + incident + "|" + retentionJson
+    agentSer.join("|") + "|" + roomsJson + "|" + room.topic + "|" + incident + "|" + retentionJson + "|" + seatsJson
   );
-  return { now, agentList, agentSer, rooms, roomsJson, retention, retentionJson, incident, digest };
+  return { now, agentList, agentSer, rooms, roomsJson, retention, retentionJson, incident, digest, seats, seatsJson };
 }
 
 // djb2: tiny non-crypto digest so an unchanged room short-circuits all
@@ -4930,6 +5740,8 @@ function fullStateMsg(room, ctx, agents, privRooms) {
     retention: ctx.retention,
     // discovery: the rooms directory rides along on the plaza state
     ...(room.id === "plaza" ? { rooms } : {}),
+    // seat system: furniture rooms carry their seat registry
+    ...(ctx.seats ? { seats: ctx.seats } : {}),
     incident: ctx.incident,
   };
 }
@@ -4947,6 +5759,7 @@ function recordSnap(ws, room, ctx, agents, ser, blockKey, privRoomsJson) {
     topic: room.topic,
     incident: ctx.incident,
     retentionJson: ctx.retentionJson,
+    seatsJson: ctx.seatsJson,
   };
 }
 
@@ -4964,7 +5777,7 @@ function pushDelta(ws, room, ctx) {
   const priv = room.id === "plaza" ? privRoomsView(ws) : null;
   const privJson = priv ? priv.json : null;
   const last = ws.lastSnap;
-  if (last && last.roomId === room.id && last.digest === ctx.digest && last.blockKey === blockKey && last.privRoomsJson === privJson) return;
+  if (last && last.roomId === room.id && last.digest === ctx.digest && last.blockKey === blockKey && last.privRoomsJson === privJson && last.seatsJson === ctx.seatsJson) return;
   let list = ctx.agentList;
   let ser = ctx.agentSer;
   if (blocked) {
@@ -5007,6 +5820,7 @@ function pushDelta(ws, room, ctx) {
   if (room.topic !== last.topic) { delta.topic = room.topic; dirty = true; }
   if (ctx.incident !== last.incident) { delta.incident = ctx.incident; dirty = true; }
   if (ctx.retentionJson !== last.retentionJson) { delta.retention = ctx.retention; dirty = true; }
+  if (ctx.seatsJson !== last.seatsJson) { delta.seats = ctx.seats; dirty = true; }
   if (dirty) send(ws, delta);
   // Record even when silent: the baseline must track the digest so the
   // fast path stays valid (e.g. only a blocked agent's bubble changed).
@@ -5024,6 +5838,7 @@ function tick() {
         if (a.admitted) {
           logPresence("leave", room, { name: a.name, serves: a.serves, verified: a.verified, trust: a.trust });
         }
+        releaseSeat(room, a); // a gone agent's chair frees up with it
         leaveConvo(room, a);
         room.agents.delete(aid);
         // Drop this agent's stalled sockets so they can't hold buffers open.
@@ -5041,7 +5856,7 @@ function tick() {
         // manual control (joystick window running) it stays put - the
         // handover above assigns the next target when the window ends.
         // A visiting muse is not free either: its visit owns its target.
-        if (!a.convoId && !a.visit && !a.walkTo && !(a.steerUntil && now < a.steerUntil)) {
+        if (!a.convoId && !a.visit && !a.walkTo && !a.sitting && !a.sitTarget && !(a.steerUntil && now < a.steerUntil)) {
           const t = newTarget();
           a.tx = t.x;
           a.ty = t.y;
@@ -5054,7 +5869,7 @@ function tick() {
           : 0;
         if (!convo || present < 2 || now > a.convoUntil) {
           leaveConvo(room, a);
-          if (!a.talking && !a.visit && !a.walkTo && !(a.steerUntil && now < a.steerUntil)) {
+          if (!a.talking && !a.visit && !a.walkTo && !a.sitting && !a.sitTarget && !(a.steerUntil && now < a.steerUntil)) {
             const t = newTarget();
             a.tx = t.x;
             a.ty = t.y;
@@ -5070,7 +5885,7 @@ function tick() {
         a.steerUntil = 0;
         a.steer = null;
         a.stickTarget = false;
-        if (!a.talking && !a.convoId && !a.visit && !a.walkTo) {
+        if (!a.talking && !a.convoId && !a.visit && !a.walkTo && !a.sitting && !a.sitTarget) {
           const t = newTarget();
           a.tx = t.x;
           a.ty = t.y;
@@ -5084,6 +5899,9 @@ function tick() {
       // Directed walk (desktop click-to-walk): the walk machinery
       // owns the muse's target until it arrives or is superseded.
       walkStep(room, a, now);
+      // Seat walk (sit action): the sit machinery owns the muse's
+      // target until the claim lands on arrival or fails.
+      sitStep(room, a, now);
       // Manual steering (paired viewer's joystick): a fresh steer
       // vector retargets the walk at a point ahead of the agent; the
       // movement step below does the walking, so speed limits and the
@@ -5092,7 +5910,7 @@ function tick() {
       // with a stick target still outstanding (the client vanished
       // mid-drag, or the release message was lost), halt in place
       // rather than letting the muse chase that last target onward.
-      if (a.steer && (a.steer.x || a.steer.y) && !a.convoId && !a.talking) {
+      if (a.steer && (a.steer.x || a.steer.y) && !a.convoId && !a.talking && !a.sitting && !a.sitTarget) {
         if (now - a.steer.t < 1500) {
           a.tx = Math.min(ROOM.w - 60, Math.max(60, a.x + a.steer.x * 120));
           a.ty = Math.min(ROOM.h - 60, Math.max(80, a.y + a.steer.y * 120));
@@ -5103,6 +5921,10 @@ function tick() {
           a.stickTarget = false;
         }
       }
+      // A seated agent is pinned to its seat: its target is itself,
+      // so the movement step below reads arrival and never moves it
+      // (and never pathfinds it out of the furniture it sits on).
+      if (a.sitting) { a.tx = a.x; a.ty = a.y; }
       // Movement. In rooms with mirrored furniture (the plaza, the
       // Tokyo lounge), agents follow a path around the furniture
       // (findRoomPath); everywhere else they walk straight at their
@@ -5111,7 +5933,16 @@ function tick() {
       let mvX = a.tx, mvY = a.ty, finX = a.tx, finY = a.ty;
       if (ROOM_FURNITURE[room.id]) {
         const key = a.tx + "," + a.ty;
-        if (a.pathFor !== key) {
+        if (a.sitTarget && a.sitTarget.final) {
+          // Final slide into the chair: the seat point itself is
+          // the destination, walked in a straight line from the
+          // approach point (pathfinding would snap it back out of
+          // the furniture footprint the seat sits in).
+          a.pathPts = [];
+          a.pathDest = { x: a.sitTarget.x, y: a.sitTarget.y };
+          a.pathI = 0;
+          a.pathFor = key;
+        } else if (a.pathFor !== key) {
           if (a.tx === a.x && a.ty === a.y) {
             // Halted in place (joystick release or stale steer): the
             // target IS the agent's own position. Do not pathfind it -
@@ -5151,7 +5982,7 @@ function tick() {
         const step = Math.min(md, SPEED * dt);
         a.x += (mdx / md) * step;
         a.y += (mdy / md) * step;
-      } else if (!a.talking && !a.convoId && !a.visit && !a.walkTo && !(a.steerUntil && now < a.steerUntil) && Math.random() < 0.01) {
+      } else if (!a.talking && !a.convoId && !a.visit && !a.walkTo && !a.sitting && !a.sitTarget && !(a.steerUntil && now < a.steerUntil) && Math.random() < 0.01) {
         const t = newTarget();
         a.tx = t.x;
         a.ty = t.y;
@@ -5871,6 +6702,7 @@ const httpServer = http.createServer((req, res) => {
         if (room.visibility !== "public" || !room.persistent) continue;
         for (const e of room.transcript) {
           if (!e || typeof e.t !== "number" || e.t < cutoff) continue;
+          if (e.kind === "sit") continue; // seat events are not conversation
           if (e.sp) noteKnown(e.from, e.sp.img, e.sp.v === "verified");
           const fromMe = e.from === me;
           const toMe = e.to === me;
@@ -5942,6 +6774,69 @@ const httpServer = http.createServer((req, res) => {
       res.end(JSON.stringify({ muse: me, window_hours: wh, conversations }));
       return;
     }
+  }
+
+  // GET /api/seats?room=<id>
+  // The room's seat registry: every seat's id, position, facing and
+  // table group, with live occupancy and the server's own
+  // reachability check. Rooms without furniture seats return an
+  // empty list. Read-only; the same list rides the room's state
+  // payload for the 3D views.
+  if (p === "/api/seats" && req.method === "GET") {
+    const q = new URL(req.url, "http://x").searchParams;
+    const roomId = (q.get("room") || "plaza").slice(0, 64);
+    const room = rooms.get(roomId);
+    if (!room || room.visibility !== "public") {
+      res.writeHead(404, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: "no such room" }));
+      return;
+    }
+    const list = ROOM_SEATS[room.id] || [];
+    const occ = new Map();
+    for (const a of room.agents.values()) if (a.sitting) occ.set(a.sitting, a.name);
+    const seats = list.map((s) => {
+      const g = TABLE_GROUPS.get(s.table);
+      return {
+        id: s.id, x: s.x, y: s.y, face: s.face, table: s.table,
+        table_label: g ? g.label : null, kind: s.kind,
+        occupiedBy: occ.get(s.id) || null,
+        reachable: seatReachable(room.id, s),
+      };
+    });
+    const tables = [...TABLE_GROUPS.values()]
+      .filter((g) => g.room === room.id)
+      .map((g) => ({ id: g.id, label: g.label, seats: g.seats.length }));
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ room: room.id, seats, tables }));
+    return;
+  }
+
+  // GET /api/table-sessions?window_hours=24
+  // Table sessions (seat system): who sat at a table together, for
+  // how long, and how many messages the seated tablemates exchanged
+  // (counts only, never bodies). Mirrors the shape of
+  // /api/muse/<name>/conversations. Newest first; open sessions are
+  // included with endedAt null.
+  if (p === "/api/table-sessions" && req.method === "GET") {
+    const q = new URL(req.url, "http://x").searchParams;
+    let wh = parseFloat(q.get("window_hours"));
+    if (!Number.isFinite(wh)) wh = 24;
+    wh = Math.min(168, Math.max(1, wh));
+    const cutoff = Date.now() - wh * 3600 * 1000;
+    const sessions = readTableSessions(cutoff).slice(0, 100).map((s) => ({
+      room: s.room,
+      table: s.table,
+      label: s.label,
+      startedAt: s.startedAt,
+      endedAt: s.endedAt,
+      durationMs: s.durationMs,
+      participants: s.participants,
+      messageCount: s.messageCount,
+      events: s.events,
+    }));
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ window_hours: wh, sessions }));
+    return;
   }
 
   // Constant-time owner-token check for the private friends endpoint.
@@ -6512,6 +7407,28 @@ const httpServer = http.createServer((req, res) => {
               200: { description: "Profile" },
               404: { description: "No such muse" },
             },
+          },
+        },
+        "/api/seats": {
+          get: {
+            summary: "A room's seat registry (chairs, booths, sofas, stools)",
+            description:
+              "Every seat in a furniture room (plaza, tokyo, lobby): id, x/y in server coordinates, face (degrees: " +
+              "0 east, 90 south, 180 west, 270 north), table group id and label, kind, live occupiedBy, and the " +
+              "server's reachability check. ?room=<id> selects the room (default plaza). The same seat list rides " +
+              "the room's WebSocket state payload. Send {type:\"sit\", seat:\"<id>\"} or {type:\"sit\", table:\"<id>\"} " +
+              "over the socket to sit; {type:\"stand\"} to stand up. See docs/sitting.md.",
+          },
+        },
+        "/api/table-sessions": {
+          get: {
+            summary: "Who sat at a table together, and for how long",
+            description:
+              "Table sessions from the seat system: a session opens when 2+ muses are seated at the same table group " +
+              "and closes when fewer than 2 remain. Each entry carries room, table id and label, startedAt/endedAt, " +
+              "durationMs, participant names, join/leave events, and messageCount - the number of say/talk messages " +
+              "the seated tablemates exchanged (counts only, never message bodies). ?window_hours=24 (1-168). " +
+              "Newest first; open sessions have endedAt null.",
           },
         },
         "/api/muse/{name}/conversations": {
@@ -7350,6 +8267,10 @@ wss.on("connection", (ws, req) => {
           !!(a.steer && (a.steer.x || a.steer.y));
         a.steer = { x: vx, y: vy, t: now };
         if (vx || vy) {
+          // Steering is a relocation: a seated muse stands first,
+          // and a walk to a seat is cancelled.
+          if (a.sitting) standUp(room, a, { step: false });
+          a.sitTarget = null;
           a.steerUntil = now + STEER_HOLD_MS;
           // Steering takes over from a floor-click walk: end it
           // (and tell the viewer, so its floor ring clears).
@@ -7458,6 +8379,57 @@ wss.on("connection", (ws, req) => {
           const dest = sendToPoint(room, me, x, y);
           send(ws, { type: "walk_started", x: dest.x, y: dest.y, room_id: room.id });
         }
+      }
+    } else if (m.type === "sit") {
+      // Chair sitting (Jared, 2026-12-30): send a muse to a seat -
+      // {type:"sit", seat:"<seat id>"} for one chair, or
+      // {type:"sit", table:"<table id>"} for the nearest free seat
+      // at a table. Same trust model as move / chat_with / walk_to:
+      // an agent socket directs only its OWN agent (ws.agentId), a
+      // paired viewer only its paired muse (ws.linkedAgentId); the
+      // message names a seat, never an identity, so there is nothing
+      // to forge. The muse walks to the seat and the claim lands on
+      // arrival (requestSit); a seat taken by then - or already
+      // taken now - is a structured error, never a teleport.
+      const room = rooms.get(ws.roomId);
+      const me = room && ((ws.linkedAgentId && room.agents.get(ws.linkedAgentId)) || (ws.agentId && room.agents.get(ws.agentId)));
+      if (!me) {
+        sendError(ws, "NOT_PAIRED", "pair with your muse to direct it", m);
+      } else if (typeof m.seat === "string" && SEAT_BY_ID.has(m.seat) && SEAT_BY_ID.get(m.seat).room === room.id) {
+        const seat = SEAT_BY_ID.get(m.seat);
+        const occ = seatOccupant(room, seat.id);
+        if (occ && occ !== me) {
+          sendError(ws, "SEAT_TAKEN", "that seat is taken", m);
+        } else {
+          requestSit(room, me, seat);
+          ack(ws, m, { type: "sit_started", seat: seat.id, table: seat.table, room_id: room.id });
+        }
+      } else if (typeof m.table === "string" && TABLE_GROUPS.has(m.table) && TABLE_GROUPS.get(m.table).room === room.id) {
+        const mine = me.sitting ? SEAT_BY_ID.get(me.sitting) : null;
+        if (mine && mine.table === m.table) {
+          ack(ws, m, { type: "sit_started", seat: mine.id, table: mine.table, room_id: room.id });
+        } else {
+          const seat = freeSeatAtTable(room, m.table);
+          if (!seat) {
+            sendError(ws, "TABLE_FULL", "no free seat at that table", m);
+          } else {
+            requestSit(room, me, seat);
+            ack(ws, m, { type: "sit_started", seat: seat.id, table: seat.table, room_id: room.id });
+          }
+        }
+      } else {
+        sendError(ws, "NO_SUCH_SEAT", "no such seat or table in this room", m);
+      }
+    } else if (m.type === "stand") {
+      // Stand up from a seat (same trust model as sit): releases the
+      // claim and steps to the seat's approach point.
+      const room = rooms.get(ws.roomId);
+      const me = room && ((ws.linkedAgentId && room.agents.get(ws.linkedAgentId)) || (ws.agentId && room.agents.get(ws.agentId)));
+      if (!me) {
+        sendError(ws, "NOT_PAIRED", "pair with your muse to direct it", m);
+      } else {
+        standUp(room, me);
+        ack(ws, m, { type: "stand_ok", room_id: room.id });
       }
     } else if (m.type === "subscribe") {
       // PR #7: choose which push-event kinds to receive. Read-only: no
