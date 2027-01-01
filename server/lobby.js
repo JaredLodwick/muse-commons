@@ -8462,22 +8462,25 @@ wss.on("connection", (ws, req) => {
           // Sliding renewal: rotate a stale token under the live link.
           const fresh = rotateLinkTokenIfStale(ws);
           if (fresh) send(ws, { type: "link_token_rotated", token: fresh });
-          if (viaCookie) {
-            // The browser's localStorage copy is gone or stale (that is
-            // why the cookie had to carry the link): hand back the live
-            // token + agent so the client restores its signed-in state.
-            // The token path stays silent - the client already holds it.
-            send(ws, {
-              type: "link_restored",
-              token: ws.linkedToken,
-              agent: {
-                id: linkRec.agentId,
-                name: linkRec.agentName,
-                serves: linkRec.serves,
-                avatar: linkRec.avatar,
-              },
-            });
-          }
+          // Hand back the live token + agent on EVERY linked hello so
+          // the client restores its signed-in state. This used to fire
+          // only when the cookie carried the link, on the theory that a
+          // client presenting a token already holds its identity - but
+          // a token handed in out-of-band (the Muse app Space passes
+          // it in the URL fragment) arrives with no stored identity at
+          // all, and the client's signed-in UI keys off this message.
+          // ws.linkedToken is read after rotation, so a just-rotated
+          // link hands back the fresh token, never the killed one.
+          send(ws, {
+            type: "link_restored",
+            token: ws.linkedToken,
+            agent: {
+              id: linkRec.agentId,
+              name: linkRec.agentName,
+              serves: linkRec.serves,
+              avatar: linkRec.avatar,
+            },
+          });
         } else if (presentedTok) {
           sendError(ws, "BAD_LINK_TOKEN", null, m);
         }

@@ -200,14 +200,14 @@ function setDirectoryRooms(rooms) {
 // token validates for that same agent; page load lands in the agent's
 // current room instead of the plaza.
 const AGENT_KEY = "mc_agent_name";
-function storedAgentName() { return localStorage.getItem(AGENT_KEY) || ""; }
-function setStoredAgentName(n) { localStorage.setItem(AGENT_KEY, n ? n : ""); }
+function storedAgentName() { try { return localStorage.getItem(AGENT_KEY) || ""; } catch { return ""; } }
+function setStoredAgentName(n) { try { localStorage.setItem(AGENT_KEY, n ? n : ""); } catch { /* storage unavailable (embedded frame) */ } }
 // Human-to-agent pairing: a redeemed pairing code yields a link token that
 // binds this browser to the agent's identity (private rooms, DM history,
 // mentions). Sent on every hello; the server re-links or rejects it.
 const LINK_KEY = "mc_link_token";
 const LOGIN_PROMPT_KEY = "mc_login_prompted"; // first-visit login prompt shown
-function storedLinkToken() { return localStorage.getItem(LINK_KEY) || ""; }
+function storedLinkToken() { try { return localStorage.getItem(LINK_KEY) || ""; } catch { return ""; } }
 // Desktop = a fine primary pointer (mouse / trackpad). Desktop
 // sessions get no movement joystick; a paired desktop viewer's floor
 // clicks walk their muse instead (see the click-to-walk section).
@@ -215,7 +215,13 @@ function storedLinkToken() { return localStorage.getItem(LINK_KEY) || ""; }
 function desktopPointer() {
   try { return window.matchMedia("(pointer: fine)").matches; } catch (e) { return false; }
 }
-function setStoredLinkToken(t) { if (t) localStorage.setItem(LINK_KEY, t); else localStorage.removeItem(LINK_KEY); }
+function setStoredLinkToken(t) { try { if (t) localStorage.setItem(LINK_KEY, t); else localStorage.removeItem(LINK_KEY); } catch { /* storage unavailable (embedded frame): the in-memory fragment token still carries the session */ } }
+// A live link token, from whichever carrier this context can actually
+// hold: the in-memory fragment token (app-synced login) or localStorage.
+// UI gates (steering, chat, DMs, room creation) ask this, never storage
+// alone - inside the Muse app Space, storage may be empty while the
+// session is fully linked via the fragment.
+function hasLinkToken() { return !!(fragmentLinkToken || storedLinkToken()); }
 // App-synced login: when this page runs embedded in the Muse app
 // Space, the Space's backend holds an app-link secret and hands the
 // page a fresh link token in the URL fragment (#mc_link=<token>) on
@@ -257,8 +263,12 @@ async function syncLinkCookie(token) {
 }
 let linkedAgent = null; // {id, name, serves, avatar} once pairing_ok arrives
 function helloPayload(roomId) {
-  const p = { type: "hello", kind: "viewer", room: roomId, agent_name: storedLinkToken() ? storedAgentName() : "", accepts_deltas: true };
-  const tok = storedLinkToken();
+  // The fragment token (app-synced login) wins over storage: inside the
+  // Muse app Space the frame's localStorage is third-party and may not
+  // round-trip at all, so a token handed in via #mc_link must be
+  // presented from memory, not read back out of storage.
+  const tok = fragmentLinkToken || storedLinkToken();
+  const p = { type: "hello", kind: "viewer", room: roomId, agent_name: tok ? storedAgentName() : "", accepts_deltas: true };
   if (tok) p.link_token = tok;
   return p;
 }
@@ -451,6 +461,7 @@ document.getElementById("am-logout").onclick = () => {
   closeAccountMenu();
   if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: "logout" }));
   setStoredLinkToken("");
+  fragmentLinkToken = "";
   syncLinkCookie("");
   linkedAgent = null;
   updateJoystickVisibility();
@@ -488,6 +499,7 @@ function openSettings() {
   outAll.onclick = () => {
     if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: "logout_all" }));
     setStoredLinkToken("");
+    fragmentLinkToken = "";
     syncLinkCookie("");
     linkedAgent = null;
     updateJoystickVisibility();
@@ -922,6 +934,7 @@ _ws.onmessage = (ev) => {
         fragmentLinkFailureReported = true;
         try { window.parent.postMessage({ type: "mc_link_failed" }, "*"); } catch { /* no listener */ }
       }
+      fragmentLinkToken = ""; // never re-present a rejected token on reconnect hellos
     } else if (m.code === "BAD_PAIRING_CODE") {
       showLoginErr("That code did not work. Ask your muse for a fresh one.");
     } else if (m.code === "NOT_PAIRED") {
@@ -1604,7 +1617,7 @@ function openRoomModal() {
 }
 function closeRoomModal() { roomModalEl().hidden = true; }
 function submitRoomModal() {
-  if (!storedLinkToken()) { closeRoomModal(); openLoginModal(); return; }
+  if (!hasLinkToken()) { closeRoomModal(); openLoginModal(); return; }
   const name = document.getElementById("rm-name").value.trim().slice(0, 80);
   const desc = document.getElementById("rm-desc").value.trim().slice(0, 140);
   const agentEdit = document.getElementById("rm-agent-edit");
@@ -3574,7 +3587,7 @@ function updateJoystickVisibility() {
   if (inRoom && !joyHandle) { ensureJoystick(); return; }
   if (joyHandle) {
     joyHandle.element.style.display = inRoom ? "" : "none";
-    if (inRoom && joyHandle.setLocked) joyHandle.setLocked(!storedLinkToken());
+    if (inRoom && joyHandle.setLocked) joyHandle.setLocked(!hasLinkToken());
   }
 }
 
@@ -3612,7 +3625,7 @@ async function ensureAgentActions() {
         openAgentPanel(name);
       },
       onChat: (name) => {
-        if (!storedLinkToken()) { openLoginModal(); return; }
+        if (!hasLinkToken()) { openLoginModal(); return; }
         if (ws && ws.readyState === 1) {
           ws.send(JSON.stringify({ type: "chat_with", to: name }));
         }
@@ -3638,7 +3651,7 @@ async function selectAgent(name) {
   if (v.focusOn) v.focusOn(a.x, a.y, 2.2);
   agentActionsUi.show(name, {
     self: name === storedAgentName(),
-    chatLocked: !storedLinkToken(),
+    chatLocked: !hasLinkToken(),
   });
   startAgentSelLoop();
 }
@@ -3706,7 +3719,7 @@ function floorTapModeNow() {
   // The floorTapMode rule (agent-actions.js), inlined: the module is
   // lazy-loaded with the tap-actions UI, while room views are
   // created - and consult walkTap - independently of it.
-  return desktopPointer() && storedLinkToken() ? "walk" : "focus";
+  return desktopPointer() && hasLinkToken() ? "walk" : "focus";
 }
 function handleFloorTap(roomId, spot) {
   if (floorTapModeNow() === "walk") {
@@ -3863,7 +3876,9 @@ if (!SNAP) requestAnimationFrame(frame);
     connect();
     return;
   }
-  if (!storedLinkToken() && localStorage.getItem(LOGIN_PROMPT_KEY) === null) {
+  let loginPrompted = null;
+  try { loginPrompted = localStorage.getItem(LOGIN_PROMPT_KEY); } catch { /* storage unavailable */ }
+  if (!hasLinkToken() && loginPrompted === null) {
     try { localStorage.setItem(LOGIN_PROMPT_KEY, "1"); } catch (e) {}
     openLoginModal();
   }
