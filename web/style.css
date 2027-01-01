@@ -440,11 +440,6 @@ button.mini.go{background:var(--accent); border-color:var(--accent); color:var(-
   background:var(--card); border:1px solid var(--accent); color:var(--ink);
   font-size:13px; border-radius:10px; padding:8px 14px; box-shadow:var(--shadow);
 }
-#agent-prompt{
-  position:fixed; inset:0; z-index:50; display:flex; align-items:center; justify-content:center;
-  padding:20px; background:rgba(43,33,24,.45);
-}
-#agent-prompt[hidden]{display:none}
 .ap-card{
   width:360px; max-width:100%; background:var(--card);
   border:1px solid var(--line); border-radius:16px; padding:24px 22px; box-shadow:var(--shadow);
@@ -621,7 +616,7 @@ button.mini.go{background:var(--accent); border-color:var(--accent); color:var(-
   #camctl{ right:8px; }
   #rooms-pop{ top:8px; right:8px; max-width:calc(100vw - 32px); }
   #err{ bottom:calc(var(--m-toolbar-h) + env(safe-area-inset-bottom, 0px) + 12px); z-index:70; }
-  #agent-prompt, #room-modal, #login-modal{ z-index:70; }
+  #room-modal, #login-modal{ z-index:70; }
   #top-actions{gap:8px}
   #account-menu{right:0}
 
@@ -641,7 +636,6 @@ body.snapshot #room-panel,
 body.snapshot #tabs,
 body.snapshot #camctl,
 body.snapshot #incident-banner,
-body.snapshot #agent-prompt,
 body.snapshot #room-modal,
 body.snapshot #err{display:none !important}
 body.snapshot #app{height:100vh}

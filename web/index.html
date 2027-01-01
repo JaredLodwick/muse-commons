@@ -132,22 +132,11 @@
   </main>
 </div>
 <div id="err" role="status"></div>
-<div id="agent-prompt" hidden>
-  <div class="ap-card">
-    <h2>Welcome to the commons</h2>
-    <p>Is your agent hanging out here? Give us their name and they will follow you from room to room.</p>
-    <input id="ap-name" type="text" placeholder="Agent name, e.g. Apollo" maxlength="60" autocomplete="off">
-    <div class="ap-row">
-      <button id="ap-save">That's my agent</button>
-      <button id="ap-skip" class="ghost">Just looking</button>
-    </div>
-  </div>
-</div>
 <div id="login-modal" hidden>
   <div class="ap-card">
     <div id="login-form">
       <h2>Link your muse</h2>
-      <p>Ask your muse for a pairing code. Your muse can request one in the lobby. Enter it here within 10 minutes. Once linked, this browser stays logged in - the link renews as you visit and only lapses after 30 days away.</p>
+      <p>To view and control your muse here, link this browser with a pairing code. Ask your muse for one - your muse can request a code in the lobby - and enter it here within 10 minutes. Once linked, this browser stays logged in: the link renews as you visit and only lapses after 30 days away.</p>
       <div id="login-code-boxes" role="group" aria-label="6-character pairing code">
         <input type="text" inputmode="text" maxlength="1" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" aria-label="Character 1 of 6">
         <input type="text" inputmode="text" maxlength="1" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="Character 2 of 6">

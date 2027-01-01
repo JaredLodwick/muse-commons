@@ -4823,13 +4823,11 @@ function joinRoom(ws, roomId, inMsg) {
   return enterOrKnock(ws, room, ws.agentName, ws.agentServes, inMsg) ? room : null;
 }
 
-// Claim-based agent follow (testing stage): when a viewer who claimed an
-// agent name enters a room, their agent is moved along with them.
-// Trust model: claim-based, NOT authenticated. A viewer can only move
-// sessions currently holding the claimed display name, and only into rooms
-// they themselves just entered through the entry gate. Skips silently when
-// the agent is offline, already there, or fails the room's entry gate.
-// (PR #2: matches by display name — server-minted ids aren't guessable.)
+// Agent follow: when a viewer enters a room, their agent is moved along
+// with them. Authenticated only: ws.claimedAgent is set solely from a
+// validated link token (see the viewer hello), so a viewer can only ever
+// move the one agent they are signed in as. Skips silently when the agent
+// is offline, already there, or fails the room's entry gate.
 function followClaimedAgent(viewerWs, room) {
   const claimed = viewerWs.claimedAgent;
   if (!claimed) return;
@@ -8132,7 +8130,7 @@ wss.on("connection", (ws, req) => {
   ws.acceptsDeltas = false; // delta-state opt-in via hello accepts_deltas:true
   ws.lastSnap = null; // last state snapshot sent (for state_delta diffing)
   ws.eventSubs = defaultEventSubs("plaza"); // PR #7: push-event subscription
-  ws.claimedAgent = null; // viewer-claimed agent name ("your agent follows you")
+  ws.claimedAgent = null; // viewer's linked agent name ("your agent follows you"; link-validated)
   ws.verifying = false; // Phase 3: a manifest check is in flight
   ws.verifiedState = "unverified"; // Phase 3/4: manifest check result
   ws.manifestHome = false; // Phase 4: verified manifest claims home:true for this lobby
@@ -8299,20 +8297,16 @@ wss.on("connection", (ws, req) => {
       }
       if (m.kind === "viewer" || !m.name) {
         // viewers (re)subscribe to a room; they get no avatar. Viewers pass
-        // through the same entry gate as agents. A viewer may claim one
-        // agent name (agent_name); their agent follows them into rooms they
-        // enter. Claim-based, not authenticated (see followClaimedAgent).
-        // Viewers hold no capabilities by default — but a viewer with a
-        // claimed agent name acts as that claimed identity (stamped
-        // unverified, the same trust model as DM v1) and may create and
-        // manage rooms. Unclaimed viewers stay read-only.
+        // through the same entry gate as agents. A viewer may name their
+        // agent (agent_name), but the name is honored only when this
+        // hello's link token validates for that same agent (resolved
+        // below): following, room management, and name-keyed actions are
+        // control, and control requires sign-in. An unlinked viewer's
+        // agent_name is ignored - they stay read-only.
         ws.agentId = null;
         ws.agentName = null;
-        if (typeof m.agent_name === "string") {
-          const claimed = m.agent_name.trim().slice(0, 60);
-          ws.claimedAgent = claimed || null; // empty string clears the claim
-        }
-        ws.scopes = ws.claimedAgent ? ["rooms"] : [];
+        const claimedName =
+          typeof m.agent_name === "string" ? m.agent_name.trim().slice(0, 60) : "";
         // Human-to-agent pairing: a link token from a redeemed pairing code
         // attaches this browser session to the agent's identity, unlocking
         // the agent's private rooms, DM history, and mentions. A presented
@@ -8360,6 +8354,14 @@ wss.on("connection", (ws, req) => {
         } else if (presentedTok) {
           sendError(ws, "BAD_LINK_TOKEN", null, m);
         }
+        // Honor the claim only for a linked viewer, and only for the
+        // agent their link token names. A hello naming a different agent,
+        // or carrying no valid link, holds no claim at all.
+        ws.claimedAgent =
+          linkRec && (!claimedName || slug(claimedName) === slug(linkRec.agentName))
+            ? linkRec.agentName
+            : null;
+        ws.scopes = ws.claimedAgent ? ["rooms"] : [];
         const room = rooms.get(roomId);
         if (!room) {
           sendError(ws, "NO_SUCH_ROOM", null, m);
@@ -8789,9 +8791,9 @@ wss.on("connection", (ws, req) => {
       // identity (one client can never send as another agent); legacy
       // agent clients keep the claim-based `from` with the same
       // reconciliation. Viewers (no agent identity) may only send as
-      // their claimed agent name, stamped unverified.
+      // their linked agent's name (the claim is link-validated at hello).
       if (!ws.agentId && !ws.claimedAgent) {
-        sendError(ws, "CLAIM_REQUIRED", "claim your agent's name before sending DMs", m);
+        sendError(ws, "CLAIM_REQUIRED", "link your muse before sending DMs", m);
         return;
       }
       let fromName;

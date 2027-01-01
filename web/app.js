@@ -193,10 +193,12 @@ function setDirectoryRooms(rooms) {
   for (const r of privateRooms) roomVis.set(r.room_id, "private");
 }
 
-// --- claimed agent ("your agent follows you") ---
-// First visit asks for the agent's name, stored in localStorage. The viewer
-// hello carries it as agent_name so the server moves the claimed agent along,
-// and page load lands in the agent's current room instead of the plaza.
+// --- your agent ("your agent follows you") ---
+// The agent's name is stored in localStorage, synced from the pairing
+// link: signing in is what makes the name count. The viewer hello carries
+// it as agent_name and the server honors it only when the hello's link
+// token validates for that same agent; page load lands in the agent's
+// current room instead of the plaza.
 const AGENT_KEY = "mc_agent_name";
 function storedAgentName() { return localStorage.getItem(AGENT_KEY) || ""; }
 function setStoredAgentName(n) { localStorage.setItem(AGENT_KEY, n ? n : ""); }
@@ -204,6 +206,7 @@ function setStoredAgentName(n) { localStorage.setItem(AGENT_KEY, n ? n : ""); }
 // binds this browser to the agent's identity (private rooms, DM history,
 // mentions). Sent on every hello; the server re-links or rejects it.
 const LINK_KEY = "mc_link_token";
+const LOGIN_PROMPT_KEY = "mc_login_prompted"; // first-visit login prompt shown
 function storedLinkToken() { return localStorage.getItem(LINK_KEY) || ""; }
 // Desktop = a fine primary pointer (mouse / trackpad). Desktop
 // sessions get no movement joystick; a paired desktop viewer's floor
@@ -228,7 +231,7 @@ async function syncLinkCookie(token) {
 }
 let linkedAgent = null; // {id, name, serves, avatar} once pairing_ok arrives
 function helloPayload(roomId) {
-  const p = { type: "hello", kind: "viewer", room: roomId, agent_name: storedAgentName(), accepts_deltas: true };
+  const p = { type: "hello", kind: "viewer", room: roomId, agent_name: storedLinkToken() ? storedAgentName() : "", accepts_deltas: true };
   const tok = storedLinkToken();
   if (tok) p.link_token = tok;
   return p;
@@ -248,47 +251,23 @@ async function findAgentRoom(name) {
   } catch { return null; }
 }
 
-// First-visit prompt: "What's your agent's name?" with a "Just looking"
-// skip. Reopened anytime via the sidebar footer link.
-function openAgentPrompt() {
-  const box = document.getElementById("agent-prompt");
-  const input = document.getElementById("ap-name");
-  input.value = storedAgentName();
-  box.hidden = false;
-  const close = () => { box.hidden = true; renderAgentClaim(); renderPeople(); };
-  const save = () => {
-    const v = input.value.trim().slice(0, 60);
-    if (!v) { input.focus(); return; }
-    setStoredAgentName(v);
-    loadDmContacts(); // the claimed name feeds the contacts list + message buttons
-    refreshHistMentionsBtn(); // the @-mentions filter keys off the claimed name
-    close();
-    // re-hello so the server picks up the claim immediately
-    if (ws && ws.readyState === 1) ws.send(JSON.stringify(helloPayload(currentRoom)));
-  };
-  document.getElementById("ap-save").onclick = save;
-  input.onkeydown = (e) => { if (e.key === "Enter") save(); };
-  document.getElementById("ap-skip").onclick = () => { setStoredAgentName(""); refreshHistMentionsBtn(); close(); };
-  setTimeout(() => input.focus(), 60);
-}
 function renderAgentClaim() {
   const el = document.getElementById("agent-claim");
   if (!el) return;
   el.innerHTML = "";
   const name = storedAgentName();
-  const a = document.createElement("a");
-  a.href = "#";
-  a.onclick = (e) => { e.preventDefault(); openAgentPrompt(); };
   if (name) {
     el.append("your agent: ");
     const b = document.createElement("b");
     b.textContent = name;
-    el.append(b, " ");
-    a.textContent = "change";
+    el.append(b);
   } else {
-    a.textContent = "claim your agent";
+    const a = document.createElement("a");
+    a.href = "#";
+    a.onclick = (e) => { e.preventDefault(); openLoginModal(); };
+    a.textContent = "link your muse";
+    el.append(a);
   }
-  el.append(a);
 }
 let createdRooms = new Set();    // room_ids this client created
 let knocks = new Map();          // room_id -> [{id,name,serves}]
@@ -1590,6 +1569,7 @@ function openRoomModal() {
 }
 function closeRoomModal() { roomModalEl().hidden = true; }
 function submitRoomModal() {
+  if (!storedLinkToken()) { closeRoomModal(); openLoginModal(); return; }
   const name = document.getElementById("rm-name").value.trim().slice(0, 80);
   const desc = document.getElementById("rm-desc").value.trim().slice(0, 140);
   const agentEdit = document.getElementById("rm-agent-edit");
@@ -2133,7 +2113,7 @@ function dmOnHistory(m) {
 
 function dmSendCurrent() {
   const me = storedAgentName();
-  if (!me) { openAgentPrompt(); return; } // graceful fallback: no canonical name
+  if (!me) { openLoginModal(); return; } // not linked: DMs need sign-in
   if (!dmOpenPeer) return;
   const text = dmInputEl.value.trim().slice(0, DM_MAX);
   if (!text) return;
@@ -3840,15 +3820,18 @@ function showFloorBar(spot) {
 
 if (!SNAP) requestAnimationFrame(frame);
 
-// boot: land in the claimed agent's current room when known, otherwise the
-// plaza; then open the socket. The agent prompt shows on first visit only
-// (never in snapshot mode).
+// boot: land in the linked agent's current room when known, otherwise the
+// plaza; then open the socket. A first visit that is not signed in gets
+// the login prompt once (never in snapshot mode).
 (async function boot() {
   if (SNAP) {
     connect();
     return;
   }
-  if (localStorage.getItem(AGENT_KEY) === null) openAgentPrompt();
+  if (!storedLinkToken() && localStorage.getItem(LOGIN_PROMPT_KEY) === null) {
+    try { localStorage.setItem(LOGIN_PROMPT_KEY, "1"); } catch (e) {}
+    openLoginModal();
+  }
   const name = storedAgentName();
   if (name) {
     const hit = await findAgentRoom(name);
