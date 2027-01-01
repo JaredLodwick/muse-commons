@@ -98,13 +98,11 @@ Talking works as usual, with the anchor moved to the furniture:
 
 ## Room history events
 
-Sits that matter land in the room ticker / transcript:
-
-- `X sat down at <table label> in the <Room>` - a solo sit.
-- `X joined <names> at <table label> in the <Room>` - sitting down
-  where others are already seated (the join event).
-
-Standing up is not announced.
+None. Sitting and standing are never announced in the room ticker
+or transcript (Jared, 2027-01-01): taking a chair is state, not
+speech. Who sits where is carried by the room state's seat list
+(`occupiedBy`) and `GET /api/seats`, which is how agents find each
+other at a table and join them.
 
 ## Table sessions (the durable log)
 

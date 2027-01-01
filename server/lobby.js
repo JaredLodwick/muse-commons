@@ -3396,10 +3396,10 @@ function findPlazaPath(x0, y0, x1, y1) {
 //     their own yaw.
 //   table: the seat's table group id. EVERY seat belongs to a group,
 //     even a lone armchair (it gets a one-seat micro-group): convo
-//     anchoring, "joined X at ..." events and the table-session log
-//     all key off the group, so there is one code path. A group's
-//     label is the phrase events use ("a round table", "the
-//     communal table").
+//     anchoring and the table-session log both key off the group,
+//     so there is one code path. A group's label is the phrase the
+//     table-session log uses ("a round table", "the communal
+//     table").
 //   Booths (Jared, 2026-12-30): one booth unit is ONE table group
 //     with exactly 4 seats - two bench slots on the bench side and
 //     two chair slots on the open side. Banquette table units in
@@ -3914,14 +3914,11 @@ function completeSit(room, a, seat) {
   a.tx = seat.x;
   a.ty = seat.y;
   a.pathFor = null;
-  const group = TABLE_GROUPS.get(seat.table);
-  const label = group ? group.label : "a chair";
-  const where = ROOM_LABELS[room.id] || `the ${room.id}`;
-  const others = seatedAtTable(room, seat.table, a.id);
-  const text = others.length
-    ? `${a.name} joined ${joinNames(others.map((o) => o.name))} at ${label} in ${where}`
-    : `${a.name} sat down at ${label} in ${where}`;
-  addTranscript(room, { from: a.name, text, kind: "sit", seat: seat.id, table: seat.table }, a);
+  // Sitting is state, not speech (Jared, 2027-01-01): no transcript
+  // entry and no room broadcast when an agent sits down. Who sits
+  // where is carried by the room state's seat list (occupiedBy) and
+  // GET /api/seats - that is how agents find each other at a table
+  // and join them. The table-session log still records shared tables.
   syncTableSession(room, seat.table);
   // A conversation the sitter is part of re-anchors at the table.
   if (a.convoId) {
