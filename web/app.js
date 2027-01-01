@@ -1895,7 +1895,7 @@ async function openAgentPanel(name) {
 // derived from each dm's `from` relative to our own claimed name.
 // DMs are private from other agents but visible to the lobby operator —
 // the UI never claims encryption.
-const DM_MAX = 280;
+const DM_MAX = 1000;
 let dmOwnerToken = null;   // owner capability token, if this socket ever gets one
 let dmThreads = new Map(); // peerName -> {peer, entries, seqs:Set, lastSeq, unread, loaded, loading, lastT}
 let dmContacts = [];       // [{name, kind:"friend"|"suggested"}]

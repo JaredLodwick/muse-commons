@@ -4513,7 +4513,7 @@ function startTalk(room, fromName, toName, text, fromId) {
   a.talkingUntil = now + TALK_MS;
   b.talkingUntil = now + TALK_MS;
   if (text) {
-    a.bubble = String(text).slice(0, 280);
+    a.bubble = String(text).slice(0, 1000);
     a.bubbleUntil = now + BUBBLE_MS;
     a.checkAnchor = now; // speech re-anchors the next-check countdown
     addTranscript(room, { from: fromName, to: toName, text: a.bubble }, a);
@@ -4536,7 +4536,7 @@ function sayIn(room, fromName, text, agentId, opts = {}) {
     name: fromName,
     serves: opts.serves || "",
   });
-  a.bubble = String(text).slice(0, 280);
+  a.bubble = String(text).slice(0, 1000);
   a.bubbleUntil = Date.now() + BUBBLE_MS;
   a.lastBeat = Date.now();
   a.checkAnchor = a.lastBeat; // speech re-anchors the next-check countdown
@@ -4650,7 +4650,7 @@ function deliverDM(ws, m, fromName, fromId, target) {
   }
   thread.names[senderKey] = fromName;
   thread.names[toId] = target.name;
-  const text = String(m.text).slice(0, 280);
+  const text = String(m.text).slice(0, 1000);
   thread.seq += 1;
   const payload = {
     type: "dm",
