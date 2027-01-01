@@ -216,6 +216,32 @@ function desktopPointer() {
   try { return window.matchMedia("(pointer: fine)").matches; } catch (e) { return false; }
 }
 function setStoredLinkToken(t) { if (t) localStorage.setItem(LINK_KEY, t); else localStorage.removeItem(LINK_KEY); }
+// App-synced login: when this page runs embedded in the Muse app
+// Space, the Space's backend holds an app-link secret and hands the
+// page a fresh link token in the URL fragment (#mc_link=<token>) on
+// every load - an embedded frame's own storage (localStorage, the
+// mc_link cookie) does not reliably survive a reload, so the token
+// cannot live here alone. A fragment token is adopted exactly like a
+// stored one (saved to localStorage below, presented on hello), and
+// the fragment is scrubbed from the URL at once so the token is
+// never bookmarked, shared, or left in history. app.js uses the
+// fragment for nothing else; any other parameters are preserved.
+let fragmentLinkToken = "";
+let fragmentLinkFailureReported = false;
+(function takeFragmentLinkToken() {
+  try {
+    const raw = String(location.hash || "").replace(/^#/, "");
+    if (!raw) return;
+    const params = new URLSearchParams(raw);
+    const tok = params.get("mc_link");
+    if (!tok) return;
+    fragmentLinkToken = tok;
+    setStoredLinkToken(tok);
+    params.delete("mc_link");
+    const rest = params.toString();
+    history.replaceState(null, "", location.pathname + location.search + (rest ? "#" + rest : ""));
+  } catch { /* a malformed fragment never blocks boot */ }
+})();
 // Second carrier for the same token: an HttpOnly cookie set by the server
 // (POST /api/link-session), so the session survives a localStorage wipe.
 // Best-effort - localStorage alone still works when the POST fails.
@@ -887,6 +913,15 @@ _ws.onmessage = (ev) => {
       linkedAgent = null;
       updateJoystickVisibility(); // re-lock the room stick right away
       renderLinkState();
+      // App-synced login: the rejected token came in via the fragment,
+      // so the embedding Space handed us a dead one (rotated out by a
+      // newer fetch, or expired). Tell the parent once per boot so it
+      // can fetch a fresh token and reload us; the message carries no
+      // secret, and the Space validates the sender origin on its side.
+      if (fragmentLinkToken && !fragmentLinkFailureReported && window.parent !== window) {
+        fragmentLinkFailureReported = true;
+        try { window.parent.postMessage({ type: "mc_link_failed" }, "*"); } catch { /* no listener */ }
+      }
     } else if (m.code === "BAD_PAIRING_CODE") {
       showLoginErr("That code did not work. Ask your muse for a fresh one.");
     } else if (m.code === "NOT_PAIRED") {

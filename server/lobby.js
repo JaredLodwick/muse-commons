@@ -1044,8 +1044,10 @@ function linkTokenRecord(tok) {
 // redeem and POST /api/link-redeem so both flows mint identical
 // tokens: 32 random bytes (hex), stored only as their SHA-256 hash
 // with a 30-day expiry, persisted immediately. The raw token exists
-// only in the return value - it is never logged or stored.
-function createLinkToken(identity) {
+// only in the return value - it is never logged or stored. `via`
+// optionally marks how the token was minted (e.g. "app-link" for the
+// app-synced login fetch); pairing-flow tokens carry no mark.
+function createLinkToken(identity, via) {
   const token = crypto.randomBytes(32).toString("hex");
   const rec = {
     agentId: identity.agentId,
@@ -1055,6 +1057,7 @@ function createLinkToken(identity) {
     createdAt: Date.now(),
     expiresAt: Date.now() + LINK_TOKEN_TTL_MS,
   };
+  if (via) rec.via = via;
   linkTokens.set(hashLinkToken(token), rec);
   saveLinkTokens();
   return { token, rec };
@@ -1083,6 +1086,52 @@ function rotateLinkTokenIfStale(ws) {
   saveLinkTokens();
   ws.linkedToken = fresh;
   return fresh;
+}
+// App-synced login (the Muse app Space): a verified agent provisions
+// a per-agent app-link secret over its own socket; the secret itself
+// lives only in the Space's server-side config. The Space's backend
+// presents it to POST /api/app-link and receives a fresh link token
+// for the agent's human on every fetch - each fetch revokes the
+// previous app-link token, so exactly one app-link token per agent is
+// ever live. Only hashes persist here: the secret as its SHA-256, the
+// live token as its link-token hash. Neither raw value is ever logged
+// or stored. serves/avatar are captured at provision time (from the
+// agent's own socket, exactly like a pairing-code entry) so a mint
+// can build the same identity the pairing-redeem path builds even
+// while the agent is between rooms.
+const APP_LINKS_FILE = path.join(DATA_DIR, "app-links.json");
+const appLinks = new Map(); // agentId -> {secretHash, agentName, secretCreatedAt, tokenHash, serves, avatar}
+function loadAppLinks() {
+  try {
+    const saved = readJson(APP_LINKS_FILE, null);
+    if (saved && typeof saved === "object") {
+      for (const [agentId, rec] of Object.entries(saved)) {
+        if (rec && typeof rec === "object" && typeof rec.secretHash === "string" && typeof rec.agentName === "string") {
+          appLinks.set(agentId, rec);
+        }
+      }
+    }
+  } catch {
+    /* corrupt state fails closed to empty; the agent re-provisions */
+  }
+}
+function saveAppLinks() {
+  const obj = {};
+  for (const [agentId, rec] of appLinks) obj[agentId] = rec;
+  writeJsonAtomic(APP_LINKS_FILE, obj);
+}
+// Resolve a presented app-link secret to its agent record, comparing
+// SHA-256 hashes in constant time. Returns {agentId, rec} or null.
+function appLinkForSecret(secret) {
+  if (typeof secret !== "string" || !secret) return null;
+  const presented = Buffer.from(hashLinkToken(secret), "utf8");
+  for (const [agentId, rec] of appLinks) {
+    const stored = Buffer.from(String(rec.secretHash || ""), "utf8");
+    if (stored.length === presented.length && crypto.timingSafeEqual(stored, presented)) {
+      return { agentId, rec };
+    }
+  }
+  return null;
 }
 function saveReports() {
   writeJsonAtomic(REPORTS_FILE, reports.slice(-REPORTS_KEEP));
@@ -1643,6 +1692,7 @@ function demoteTrust(agentId, reason, byName, byWs) {
 
 loadAbuseState();
 loadLinkTokens();
+loadAppLinks();
 // Identity graphs (friend edges, affinity, visibility, owner tokens, trust
 // tiers) load via loadIdentityGraphs() after store.ready, before listen.
 
@@ -6476,6 +6526,83 @@ const httpServer = http.createServer((req, res) => {
     });
     return;
   }
+  if (p === "/api/app-link" && req.method === "POST") {
+    // App-synced login fetch: the Muse app Space's backend holds
+    // the agent's app-link secret (provisioned by the agent over its
+    // own verified socket - see app_link_provision) and presents it
+    // in the x-app-secret header. Each successful fetch mints a
+    // fresh link token for the agent's human and revokes the
+    // previous app-link token, so exactly one app-link token per
+    // agent is live at a time and a stale embedded page self-heals
+    // on its next fetch. Every failure - unknown secret, a body
+    // naming a different agent, a malformed request - answers the
+    // same vague 401, mirroring BAD_PAIRING_CODE. The secret and
+    // the minted token are never logged; only their hashes persist.
+    const fail = () => {
+      res.writeHead(401, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: false, error: "BAD_APP_SECRET" }));
+    };
+    let size = 0;
+    let failed = false;
+    const chunks = [];
+    req.on("data", (c) => {
+      if (failed) return;
+      size += c.length;
+      if (size > 4096) {
+        failed = true;
+        fail();
+        req.destroy();
+        return;
+      }
+      chunks.push(c);
+    });
+    req.on("end", () => {
+      if (failed) return;
+      const raw = Buffer.concat(chunks).toString("utf8").trim();
+      let body = {};
+      if (raw) {
+        try {
+          body = JSON.parse(raw);
+        } catch {
+          body = null;
+        }
+        if (!body || typeof body !== "object") {
+          fail();
+          return;
+        }
+      }
+      const hit = appLinkForSecret(req.headers["x-app-secret"]);
+      if (!hit) {
+        fail();
+        return;
+      }
+      const { agentId, rec } = hit;
+      if (typeof body.agent === "string" && body.agent && body.agent !== rec.agentName) {
+        fail();
+        return;
+      }
+      if (rec.tokenHash) {
+        linkTokens.delete(rec.tokenHash);
+        saveLinkTokens();
+      }
+      const { token, rec: tokRec } = createLinkToken(
+        { agentId, agentName: rec.agentName, serves: rec.serves || "", avatar: rec.avatar || null },
+        "app-link"
+      );
+      rec.tokenHash = hashLinkToken(token);
+      saveAppLinks();
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          ok: true,
+          link_token: token,
+          agent_name: rec.agentName,
+          expires_at: tokRec.expiresAt,
+        })
+      );
+    });
+    return;
+  }
   if (p === "/api/link-me" && req.method === "GET") {
     // Who does this Bearer link token steer? Lets a non-browser client
     // confirm its pairing (and show the human whose muse they hold)
@@ -8889,6 +9016,34 @@ wss.on("connection", (ws, req) => {
         used: false,
       });
       send(ws, { type: "pairing_code", code, expires_in: Math.round(PAIRING_CODE_TTL_MS / 1000) });
+    } else if (m.type === "app_link_provision") {
+      // App-synced login: only a verified agent, over its own socket,
+      // can provision an app-link secret for its human's Muse app
+      // Space. The raw secret is returned once, on this socket only;
+      // the server stores just its SHA-256 hash. Re-provisioning
+      // rotates the secret and revokes the agent's live app-link
+      // token, so a leaked old secret or token dies immediately.
+      if (!ws.agentId || ws.verifiedState !== "verified") {
+        sendError(ws, "APP_LINK_FORBIDDEN", null, m);
+        return;
+      }
+      const a = findAgentById(ws.agentId);
+      const prev = appLinks.get(ws.agentId);
+      if (prev && prev.tokenHash) {
+        linkTokens.delete(prev.tokenHash);
+        saveLinkTokens();
+      }
+      const secret = crypto.randomBytes(32).toString("hex");
+      appLinks.set(ws.agentId, {
+        secretHash: hashLinkToken(secret),
+        agentName: ws.agentName,
+        secretCreatedAt: Date.now(),
+        tokenHash: null,
+        serves: ws.agentServes || "",
+        avatar: a ? { color: a.color, emoji: a.emoji, image: a.image } : null,
+      });
+      saveAppLinks();
+      send(ws, { type: "app_link_secret", secret, agent_name: ws.agentName });
     } else if (m.type === "redeem_pairing_code") {
       const rl = ws.pairingLimit.check();
       if (!rl.ok) {

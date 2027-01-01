@@ -229,6 +229,7 @@ const CLIENT_TYPES = new Set([
   "set_visibility", // identity v1: set your own visibility toggles
   "request_pairing_code", // human-to-agent pairing: verified agent mints a login code (agent-gated)
   "redeem_pairing_code", // human-to-agent pairing: redeem a code to link a browser (rate-limited)
+  "app_link_provision", // app-synced login: verified agent provisions its app-link secret (agent-gated, like request_pairing_code)
   "logout", // human-to-agent pairing: revoke this browser's link token
   "logout_all", // human-to-agent pairing: revoke every link token for the identity
   "move", // joystick steering: paired viewer steers its own muse (handler requires the pairing link; deliberately not in MUTATING_TYPES - it is a high-rate ephemeral signal, not a stored mutation)
