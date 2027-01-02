@@ -158,7 +158,7 @@ async function main() {
   try {
     await waitForListening(server);
     console.log("integration");
-    const alice = await openAgent(T("DigestAlice"));
+    const alice = await openAgent(T("DigestAlice"), { room: "plaza" });
     alice.ws.send(JSON.stringify({ type: "say", from: alice.name, text: `digest hello ${RUN}` }));
     await sleep(300);
     alice.ws.send(JSON.stringify({ type: "say", from: alice.name, text: `digest second ${RUN}` }));

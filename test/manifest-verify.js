@@ -301,8 +301,8 @@ async function main() {
     new Promise((res) => wsA.on("open", res)),
     new Promise((res) => wsB.on("open", res)),
   ]);
-  wsA.send(JSON.stringify({ type: "hello", name: "TalkerA" }));
-  wsB.send(JSON.stringify({ type: "hello", name: "TalkerB" }));
+  wsA.send(JSON.stringify({ type: "hello", name: "TalkerA", room: "plaza" }));
+  wsB.send(JSON.stringify({ type: "hello", name: "TalkerB", room: "plaza" }));
   await new Promise((r2) => setTimeout(r2, 1500)); // let hellos land
   wsA.send(JSON.stringify({ type: "talk", from: "TalkerA", to: "TalkerB", text: "hi there" }));
   const st = await viewerState(PORT1);

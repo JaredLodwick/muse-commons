@@ -43,7 +43,7 @@ const FALLBACK_LAYOUT = {
   desk: { x: 500, y: 320, w: 180, h: 76, label: "Check-in" },
   entrance: { x: 500, y: 545 },
   portals: [
-    { id: "restaurant-one", name: "Restaurant One", x: 180, y: 46, w: 150, h: 92, wall: "back", target: null, state: "locked", blurb: "" },
+    { id: "restaurant-one", name: "The Teppanyaki House", x: 180, y: 46, w: 150, h: 92, wall: "back", target: "restaurant-one", state: "open", blurb: "" },
     { id: "cafe", name: "The Cafe", x: 500, y: 46, w: 170, h: 92, wall: "back", target: "plaza", state: "open", blurb: "" },
     { id: "restaurant-two", name: "Ember Lane", x: 820, y: 46, w: 150, h: 92, wall: "back", target: "restaurant-two", state: "open", blurb: "" },
     { id: "pool-deck", name: "Pool Deck", x: 46, y: 180, w: 92, h: 150, wall: "left", target: "pool-deck", state: "open", blurb: "" },

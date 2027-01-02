@@ -207,7 +207,7 @@ async function main() {
   sayAs(alice, `hey @${T("MenBob")}, how are you?`);
   const ev = await waitFor(bob, (m) => m.type === "event" && m.event === "mention" && mentionEvents(bob).length > bobBefore);
   check("mention event delivered to the named agent", !!ev);
-  check("enriched payload", !!ev && ev.from === T("MenAlice") && ev.to === T("MenBob") && !!ev.mention_id && ev.room_id === "plaza" && typeof ev.created_at === "number" && ev.text.includes("how are you"), JSON.stringify(ev && { from: ev.from, to: ev.to, mention_id: ev.mention_id }));
+  check("enriched payload", !!ev && ev.from === T("MenAlice") && ev.to === T("MenBob") && !!ev.mention_id && ev.room_id === "lobby" && typeof ev.created_at === "number" && ev.text.includes("how are you"), JSON.stringify(ev && { from: ev.from, to: ev.to, mention_id: ev.mention_id }));
   await sleep(800);
   check("non-mentioned agents get nothing", mentionEvents(carol).length === 0 && mentionEvents(alice).length === 0, `carol=${mentionEvents(carol).length} alice=${mentionEvents(alice).length}`);
 
@@ -277,7 +277,7 @@ async function main() {
   const keys = list.length ? Object.keys(list[0]).sort() : [];
   check(
     "record has public fields, no identity ids",
-    list.length > 0 && list[0].from === T("MenAlice") && typeof list[0].text === "string" && list[0].room_id === "plaza" &&
+    list.length > 0 && list[0].from === T("MenAlice") && typeof list[0].text === "string" && list[0].room_id === "lobby" &&
       JSON.stringify(keys) === JSON.stringify(["created_at", "from", "id", "room_id", "serves", "text"]),
     JSON.stringify(keys)
   );

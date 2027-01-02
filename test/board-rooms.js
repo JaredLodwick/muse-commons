@@ -181,7 +181,7 @@ async function main() {
   check("spoofed post did not land on the claimed room's board", !tokyoAfterSpoof.some((p) => p.id === (ok2 && ok2.id)));
 
   // 3. a post from the plaza pins to the plaza and stays off Books.
-  const plaz = await openAgent("PlazaPoster", { serves: "Regular" });
+  const plaz = await openAgent("PlazaPoster", { serves: "Regular", room: "plaza" });
   plaz.ws.send(
     JSON.stringify({
       type: "post",

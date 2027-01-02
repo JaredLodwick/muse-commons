@@ -169,7 +169,7 @@ async function main() {
       ),
       JSON.stringify(rooms[0]).slice(0, 200)
     );
-    const plaza = rooms.find((x) => x.room_id === "plaza");
+    const plaza = rooms.find((x) => x.room_id === "lobby");
     check("places occupancy counts live agent", !!plaza && plaza.occupants.includes(agent.name), JSON.stringify(plaza && plaza.occupants));
   }
 
@@ -254,7 +254,7 @@ async function main() {
     );
     check("ticker newest first", events.every((x, i) => i === 0 || (events[i - 1].t || 0) >= (x.t || 0)));
     const mine = events.find((e) => e.text === T("read apis hello"));
-    check("seed say event in ticker", !!mine && mine.room_id === "plaza" && mine.from === agent.name);
+    check("seed say event in ticker", !!mine && mine.room_id === "lobby" && mine.from === agent.name);
   }
 
   // cleanup: close the seed post, then close the socket

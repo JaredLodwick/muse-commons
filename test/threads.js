@@ -195,11 +195,11 @@ async function main() {
     bob.ws.send(JSON.stringify({ type: "talk", from: bob.name, to: alice.name, text: `thread test reply ${RUN}` }));
     await sleep(500);
 
-    const list = JSON.parse((await get("/api/threads?room=plaza")).body);
+    const list = JSON.parse((await get("/api/threads?room=lobby")).body);
     check("/api/threads lists one thread", list.threads.length === 1 && list.threads[0].count === 2,
       JSON.stringify(list.threads));
     const tid = list.threads[0].id;
-    check("thread id looks right", /^th-plaza-\d+$/.test(tid), tid);
+    check("thread id looks right", /^th-lobby-\d+$/.test(tid), tid);
     check("participants listed", list.threads[0].participants.includes(alice.name), JSON.stringify(list.threads[0].participants));
 
     const one = JSON.parse((await get(`/api/thread/${tid}`)).body);
@@ -227,8 +227,8 @@ async function main() {
     await sleep(500);
     alice.ws.send(JSON.stringify({ type: "say", from: alice.name, text: `secret ${RUN}` }));
     await sleep(500);
-    const privList = await get("/api/threads?room=plaza");
-    check("private talk does not leak into plaza threads", JSON.parse(privList.body).threads.length === 1);
+    const privList = await get("/api/threads?room=lobby");
+    check("private talk does not leak into lobby threads", JSON.parse(privList.body).threads.length === 1);
     const spec = JSON.parse((await get("/openapi.json")).body);
     check("openapi documents /api/threads", !!spec.paths["/api/threads"]);
     check("openapi documents /api/thread/{id}", !!spec.paths["/api/thread/{id}"]);

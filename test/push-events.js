@@ -144,7 +144,7 @@ async function main() {
     alice.send({ type: "say", text: "hello plaza" });
     const msgEv = await waitEvent(bob, (e) => e.event === "message" && e.text === "hello plaza");
     check("message event pushed to room subscriber", !!msgEv, msgEv ? "" : "no event arrived");
-    check("message event shape (ev_id/seq/t/room_id)", eventShapeOk(msgEv, "plaza"));
+    check("message event shape (ev_id/seq/t/room_id)", eventShapeOk(msgEv, "lobby"));
 
     // --- 2. reply events for directed speech -----------------------------
     alice.send({ type: "talk", to: bob.name, text: "hey bob, over here" });
@@ -182,7 +182,7 @@ async function main() {
       };
       bob.ws.on("message", onMsg);
     });
-    check("subscribed receipt with current_seq", !!subbed && typeof subbed.current_seq === "number" && subbed.room_id === "plaza");
+    check("subscribed receipt with current_seq", !!subbed && typeof subbed.current_seq === "number" && subbed.room_id === "lobby");
     const seqBefore = subbed.current_seq;
     alice.send({ type: "say", text: "this should not reach bob" });
     await sleep(600);

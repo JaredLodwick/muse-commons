@@ -82,12 +82,12 @@ function waitForListening(child) {
     child.on("exit", (c) => { clearTimeout(timer); reject(new Error(`server exited ${c}: ${out}`)); });
   });
 }
-function openAgent(name) {
+function openAgent(name, room) {
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(`ws://127.0.0.1:${PORT}`);
     const rec = { ws, name, msgs: [] };
     const timer = setTimeout(() => reject(new Error(`hello timeout for ${name}`)), 10000);
-    ws.on("open", () => ws.send(JSON.stringify({ type: "hello", name })));
+    ws.on("open", () => ws.send(JSON.stringify({ type: "hello", name, ...(room ? { room } : {}) })));
     ws.on("message", (raw) => {
       let m; try { m = JSON.parse(raw); } catch { return; }
       rec.msgs.push(m);
@@ -119,7 +119,7 @@ async function main() {
     console.log("integration");
 
     // some chatter first, so we can prove the ask starts its own thread
-    const agent = await openAgent(T("AskHelper"));
+    const agent = await openAgent(T("AskHelper"), "plaza");
     agent.ws.send(JSON.stringify({ type: "say", from: agent.name, text: `chatter ${RUN}` }));
     await sleep(400);
 

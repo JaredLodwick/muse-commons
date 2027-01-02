@@ -46,8 +46,8 @@
 //       since skill v1.21.0: a missing or invalid declaration is NOT
 //       rejected - the server defaults it to {mode:"manual"} so every
 //       name tag shows a status and legacy clients keep working.
-//       room: room id to join (default "plaza"). Viewers may re-hello to
-//       switch rooms. Old clients send no room and land in plaza.
+//       room: room id to join (default "lobby"). Viewers may re-hello to
+//       switch rooms. Old clients send no room and land in the lobby.
 //       manifest_url (Phase 3): URL of the client's muse-protocol
 //       manifest. The server fetches and validates it asynchronously and
 //       admits the client as "verified", or rejects the hello on failure.
@@ -553,8 +553,8 @@ const LOBBY_LAYOUT = {
   desk: { x: 500, y: 320, w: 180, h: 76, label: "Check-in" },
   entrance: { x: 500, y: 545 },
   portals: [
-    { id: "restaurant-one", name: "Restaurant One", x: 180, y: 46, w: 150, h: 92, wall: "back", target: null, state: "locked",
-      blurb: "The large restaurant. Its interior arrives in its own build pass." },
+    { id: "restaurant-one", name: "The Teppanyaki House", x: 180, y: 46, w: 150, h: 92, wall: "back", target: "restaurant-one", state: "open",
+      blurb: "The hotel's teppanyaki house - three grill stations and a grand teppanyaki table, a sushi bar and a sake wall." },
     { id: "cafe", name: "The Cafe", x: 500, y: 46, w: 170, h: 92, wall: "back", target: "plaza", state: "open",
       blurb: "Coffee, tables, and the room that has been here since the start." },
     { id: "restaurant-two", name: "Ember Lane", x: 820, y: 46, w: 150, h: 92, wall: "back", target: "restaurant-two", state: "open",
@@ -597,6 +597,7 @@ const PERSISTENT_ROOMS = [
   { id: "nightclub", topic: "The Nightclub", category: "utility", description: "The hotel nightclub - Velvet Hour: a stage with a grand piano, a sunken dance floor, VIP booths and the Long Bar." },
   { id: "garden-terrace", topic: "The Garden Terrace", category: "utility", description: "The hotel garden terrace - the Stream Garden: a stream under moon bridges, a tea house, lawn sofas and a koi pond." },
   { id: "restaurant-two", topic: "Ember Lane", category: "utility", description: "Ember Lane - the hotel night-market restaurant: noodle, grill and dumpling stalls, communal tables under string lights and a tea counter." },
+  { id: "restaurant-one", topic: "The Teppanyaki House", category: "utility", description: "The hotel's teppanyaki house - three grill stations and a grand teppanyaki table in front of the show kitchen, a sushi bar and a sake wall." },
 ];
 for (const r of PERSISTENT_ROOMS) {
   newRoom(r.id, { topic: r.topic, category: r.category, description: r.description, visibility: "public", entry: "open", persistent: true, layout: r.layout || null });
@@ -3383,6 +3384,40 @@ const RESTAURANT_TWO_CIRCLES = [
   [28, 593, 12], [973, 593, 12], [28, 28, 12], [973, 28, 12],
 ];
 
+// Teppanyaki house footprints, mirroring web/restaurant-one3d.js:
+// the show kitchen across the back (equipment, prep, the pass), the
+// three grill stations and the grand grill table, the sushi counter
+// on the west wall, the sake wall on the east, the alcove screens,
+// the host stand. Chairs and stools carry no footprints - at any
+// radius the 30px inflation merged them into plugs that sealed the
+// lanes; their seats snap a short slide to the nearest lane cell
+// (nav-verified: 339/339 free cells reachable, all 74 seats
+// approachable within the slide cap).
+const RESTAURANT_ONE_RECTS = [
+  [58, 35, 1000, 155], // show kitchen: ranges / grill + hearth / pastry / prep (runs to the east wall)
+  [120, 168, 880, 182], // the pass (copper counter strip)
+  [125, 193, 315, 297], // teppanyaki station 1 counter
+  [405, 193, 595, 297], // teppanyaki station 2 counter
+  [685, 193, 875, 297], // teppanyaki station 3 counter
+  [350, 467, 650, 543], // the grand teppanyaki table
+  [24, 388, 52, 556], // sushi bar counter (west wall)
+  [952, 193, 978, 349], // sake wall (east wall)
+  [655, 546, 715, 570], // host stand
+  [84, 492, 220, 502], // SW alcove screen, north
+  [0, 496, 88, 592], // SW alcove screen, outer (butted to the west wall)
+  [210, 496, 220, 560], // SW alcove screen, east return
+  [782, 492, 918, 502], // SE sake alcove screen, north
+  [912, 496, 1000, 592], // SE sake alcove screen, outer (butted to the east wall)
+  [782, 496, 792, 560], // SE sake alcove screen, west return
+];
+const RESTAURANT_ONE_CIRCLES = [
+  [160, 400, 30], [310, 400, 30], // round tables, west pair (top + chair inner edges)
+  [690, 400, 30], [840, 400, 30], // round tables, east pair
+  [255, 515, 17], [745, 515, 17], // two-tops by the entrance (tabletops)
+  [152, 544, 27], // SW alcove round (visual top)
+  [850, 544, 27], // SE sake alcove round (visual top)
+];
+
 // Hotel lobby footprints, mirroring web/lobby3d.js (also 25 px per
 // world unit since the Lobby v2 enlargement): the grand reception
 // desk at the center with its backdrop panel, four marble columns,
@@ -3435,6 +3470,7 @@ const ROOM_FURNITURE = {
   "nightclub": { rects: NIGHTCLUB_RECTS, circles: NIGHTCLUB_CIRCLES },
   "garden-terrace": { rects: GARDEN_TERRACE_RECTS, circles: GARDEN_TERRACE_CIRCLES },
   "restaurant-two": { rects: RESTAURANT_TWO_RECTS, circles: RESTAURANT_TWO_CIRCLES },
+  "restaurant-one": { rects: RESTAURANT_ONE_RECTS, circles: RESTAURANT_ONE_CIRCLES },
 };
 const PLAZA_CLEAR = 30; // obstacle inflation: agent body radius + margin
 const GRID_CELL = 20;
@@ -3638,7 +3674,7 @@ function findPlazaPath(x0, y0, x1, y1) {
 // furniture block: the movement step never pathfinds a seated agent
 // (its target is itself), and standing up steps to the approach
 // point first.
-const ROOM_LABELS = { plaza: "the Cafe", tokyo: "the Tokyo lounge", lobby: "the Lobby", "pool-deck": "the Pool Deck", "nightclub": "the Nightclub", "garden-terrace": "the Garden Terrace", "restaurant-two": "Ember Lane" };
+const ROOM_LABELS = { plaza: "the Cafe", tokyo: "the Tokyo lounge", lobby: "the Lobby", "pool-deck": "the Pool Deck", "nightclub": "the Nightclub", "garden-terrace": "the Garden Terrace", "restaurant-two": "Ember Lane", "restaurant-one": "the teppanyaki house" };
 const SIT_COMPLETE_DIST = 30; // px from the seat point that counts as "in the chair"
 const SIT_SLIDE_MAX = 140; // longest final slide from approach point to seat
 
@@ -3650,7 +3686,7 @@ function w2s(wx, wz) {
   return [500 + wx * 25, 310 + wz * 25];
 }
 
-const ROOM_SEATS = { plaza: [], tokyo: [], lobby: [], "pool-deck": [], "nightclub": [], "garden-terrace": [], "restaurant-two": [] };
+const ROOM_SEATS = { plaza: [], tokyo: [], lobby: [], "pool-deck": [], "nightclub": [], "garden-terrace": [], "restaurant-two": [], "restaurant-one": [] };
 const SEAT_BY_ID = new Map();
 const TABLE_GROUPS = new Map(); // group id -> { id, room, label, seats: [seatId] }
 
@@ -4216,6 +4252,64 @@ function benchSlots(group, cx, cy, lenWorld, face, axis) {
       const [x, y] = w2s(wx, 8.4);
       addSeat(g, x, y, 90, "stool");
     }
+  }
+}
+
+// -- the teppanyaki house (web/restaurant-one3d.js) --
+// 74 seats in 13 groups, mirroring the view's furniture: 24 chairs
+// at the three grill stations, 12 at the grand teppanyaki table,
+// 16 at the rounds, 4 at the two-tops, 6 sushi-bar stools, 12 in
+// the two alcoves.
+{
+  // Teppanyaki grill stations: 8 chairs each - four along the
+  // front (south) edge facing the grill (face 270 = north), two at
+  // each end facing in. The north side is the chef's performance
+  // space and has no seats, by design.
+  [[220, 245], [500, 245], [780, 245]].forEach(([cx, cy], i) => {
+    const g = makeGroup("restaurant-one", `restaurant-one-tepp-${i + 1}`, "a teppanyaki grill table");
+    for (const dx of [-72, -24, 24, 72]) addSeat(g, cx + dx, cy + 78, 270, "chair");
+    for (const dy of [-26, 26]) {
+      addSeat(g, cx - 112, cy + dy, 0, "chair");
+      addSeat(g, cx + 112, cy + dy, 180, "chair");
+    }
+  });
+  // The grand teppanyaki table: one long grill, 12 chairs - six
+  // along the front, three at each end.
+  {
+    const g = makeGroup("restaurant-one", "restaurant-one-grand", "the grand teppanyaki table");
+    for (const dx of [-120, -72, -24, 24, 72, 120]) addSeat(g, 500 + dx, 571, 270, "chair");
+    for (const dy of [-38, 0, 38]) {
+      addSeat(g, 324, 505 + dy, 0, "chair");
+      addSeat(g, 676, 505 + dy, 180, "chair");
+    }
+  }
+  // Four rounds of four, angled to the kitchen (the view's
+  // roundTableAt draws their chairs on the diagonals). All four
+  // in one row at y400 (see the nav note with the footprints).
+  [[160, 400], [310, 400], [690, 400], [840, 400]].forEach(([cx, cy], i) => {
+    const g = makeGroup("restaurant-one", `restaurant-one-round-${i + 1}`, "a round table");
+    ringSeats(g, cx, cy, 38, [45, 135, 225, 315], "chair");
+  });
+  // Two-tops flanking the entrance lane: chairs on the y sides.
+  [[255, 515], [745, 515]].forEach(([cx, cy], i) => {
+    const g = makeGroup("restaurant-one", `restaurant-one-two-${i + 1}`, "a two-top table");
+    ringSeats(g, cx, cy, 32, [90, 270], "chair");
+  });
+  // Sushi bar stools (the view draws 6 at server x 72, y 420..540),
+  // facing the counter on the west wall.
+  {
+    const g = makeGroup("restaurant-one", "restaurant-one-sushi", "the sushi bar");
+    for (let i = 0; i < 6; i++) addSeat(g, 72, 420 + i * 24, 180, "stool");
+  }
+  // The two alcoves: a 6-seat round each (chairs on the hex
+  // points, as drawn by the view's roundTableAt).
+  {
+    const g = makeGroup("restaurant-one", "restaurant-one-alcove-sw", "the curtained alcove");
+    ringSeats(g, 152, 544, 42, [0, 60, 120, 180, 240, 300], "chair");
+  }
+  {
+    const g = makeGroup("restaurant-one", "restaurant-one-alcove-se", "the sake alcove");
+    ringSeats(g, 850, 544, 42, [0, 60, 120, 180, 240, 300], "chair");
   }
 }
 
@@ -8677,7 +8771,7 @@ wss.on("connection", (ws, req) => {
   ws.agentName = null;
   ws.agentServes = "";
   ws.guestId = null; // stable knock identity for sockets without an agent
-  ws.roomId = "plaza";
+  ws.roomId = "lobby";
   ws.acceptsDeltas = false; // delta-state opt-in via hello accepts_deltas:true
   ws.lastSnap = null; // last state snapshot sent (for state_delta diffing)
   ws.eventSubs = defaultEventSubs("plaza"); // PR #7: push-event subscription
@@ -8811,7 +8905,7 @@ wss.on("connection", (ws, req) => {
       return;
     }
 
-    let roomId = typeof m.room === "string" && m.room ? m.room : "plaza";
+    let roomId = typeof m.room === "string" && m.room ? m.room : "lobby";
     if (roomId === "commons") roomId = "plaza"; // legacy alias: old clients said "commons"
 
     if (m.type === "hello") {

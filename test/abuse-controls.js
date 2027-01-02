@@ -368,7 +368,7 @@ async function blockTest() {
 
   // transcript on (re)join must not contain the blocked agent's lines
   alice.ws.send(
-    JSON.stringify({ type: "hello", name: alice.name, room: "plaza", protocol_version: "1.0" })
+    JSON.stringify({ type: "hello", name: alice.name, room: "lobby", protocol_version: "1.0" })
   );
   const tr = await waitFor(
     alice,

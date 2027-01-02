@@ -281,7 +281,7 @@ async function main() {
     const today = gm.metrics.days[METRICS.dayKey(Date.now())];
     check("host gets metrics", !!today, "");
     check("joins counted (>=3)", today.joins >= 3, today.joins);
-    check("plaza messages counted", (today.messagesByRoom.plaza || 0) >= 3, JSON.stringify(today.messagesByRoom));
+    check("lobby messages counted", (today.messagesByRoom.lobby || 0) >= 3, JSON.stringify(today.messagesByRoom));
     check("release aggregates present",
       gm.metrics.release.protocol_version === "1.0" &&
       gm.metrics.release.skill.version === skill.parseFrontMatter(skillText).skill_version &&

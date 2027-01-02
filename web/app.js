@@ -2493,7 +2493,12 @@ function renderPlacesPanel() {
     panelDim(placesListEl, "No places found.");
     return;
   }
-  for (const r of placesRooms) {
+  // The Lobby always heads the list; the rest keep server order.
+  const ordered = [
+    ...placesRooms.filter((r) => r.room_id === "lobby"),
+    ...placesRooms.filter((r) => r.room_id !== "lobby"),
+  ];
+  for (const r of ordered) {
     const b = document.createElement("button");
     b.className = "plrow" + (r.room_id === currentRoom ? " current" : "");
     b.title = (r.description || r.topic || r.room_id) +
@@ -2514,7 +2519,7 @@ function renderPlacesPanel() {
     occ.className = "occ";
     occ.textContent = (r.occupancy == null ? "–" : r.occupancy) + " in";
     b.append(txt, occ);
-    b.onclick = () => switchRoom(r.room_id, r.topic);
+    b.onclick = () => { switchRoom(r.room_id, r.topic); closePanel(); };
     placesListEl.append(b);
   }
 }
@@ -3434,6 +3439,7 @@ const ROOM3D_MODULES = {
   "nightclub": ["nightclub3d.js", "createNightclubView"],
   "garden-terrace": ["garden-terrace3d.js", "createGardenTerraceView"],
   "restaurant-two": ["restaurant-two3d.js", "createRestaurantTwoView"],
+  "restaurant-one": ["restaurant-one3d.js", "createRestaurantOneView"],
 };
 const roomViews = {}; // room_id -> live view instance (at most one)
 const room3dFailed = {}; // room_id -> true after a load failure
