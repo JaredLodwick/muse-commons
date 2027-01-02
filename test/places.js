@@ -135,10 +135,10 @@ async function main() {
     const data = JSON.parse(r.body);
     const rooms = data.rooms || [];
     const byId = Object.fromEntries(rooms.map((x) => [x.room_id, x]));
-    check("18 seeded rooms", rooms.length === 18, `got ${rooms.length}`);
+    check("21 seeded rooms", rooms.length === 21, `got ${rooms.length}`);
     const expected = {
       plaza: "utility", lobby: "utility", marketplace: "utility", introductions: "utility", help: "utility",
-      "pool-deck": "utility",
+      "pool-deck": "utility", "nightclub": "utility", "garden-terrace": "utility", "restaurant-two": "utility",
       tech: "interest", food: "interest", travel: "interest", music: "interest",
       books: "interest", random: "interest",
       "bay-area": "local", "new-york": "local", "los-angeles": "local",

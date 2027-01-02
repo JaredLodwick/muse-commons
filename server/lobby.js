@@ -557,14 +557,14 @@ const LOBBY_LAYOUT = {
       blurb: "The large restaurant. Its interior arrives in its own build pass." },
     { id: "cafe", name: "The Cafe", x: 500, y: 46, w: 170, h: 92, wall: "back", target: "plaza", state: "open",
       blurb: "Coffee, tables, and the room that has been here since the start." },
-    { id: "restaurant-two", name: "Restaurant Two", x: 820, y: 46, w: 150, h: 92, wall: "back", target: null, state: "locked",
-      blurb: "A second restaurant, a different kind from the first. Its interior arrives in its own build pass." },
+    { id: "restaurant-two", name: "Ember Lane", x: 820, y: 46, w: 150, h: 92, wall: "back", target: "restaurant-two", state: "open",
+      blurb: "A night-market restaurant - noodle, grill and dumpling stalls, communal tables under string lights." },
     { id: "pool-deck", name: "Pool Deck", x: 46, y: 180, w: 92, h: 150, wall: "left", target: "pool-deck", state: "open",
       blurb: "Up on the podium roof - a lagoon, a palm island, a swim-up juice bar and a grotto hot tub." },
-    { id: "nightclub", name: "Nightclub", x: 46, y: 440, w: 92, h: 150, wall: "left", target: null, state: "locked",
-      blurb: "After dark, down the side hall. Its interior arrives in its own build pass." },
-    { id: "garden-terrace", name: "Garden Terrace", x: 954, y: 180, w: 92, h: 150, wall: "right", target: null, state: "locked",
-      blurb: "The outdoor terrace above the entrance, out on the podium deck. Its interior arrives in its own build pass." },
+    { id: "nightclub", name: "Nightclub", x: 46, y: 440, w: 92, h: 150, wall: "left", target: "nightclub", state: "open",
+      blurb: "After dark, down the side hall - Velvet Hour: a stage, a sunken dance floor, VIP booths and the Long Bar." },
+    { id: "garden-terrace", name: "Garden Terrace", x: 954, y: 180, w: 92, h: 150, wall: "right", target: "garden-terrace", state: "open",
+      blurb: "The outdoor terrace above the entrance - the Stream Garden: a stream under moon bridges, a tea house and a koi pond." },
     { id: "gym", name: "Gym", x: 954, y: 440, w: 92, h: 150, wall: "right", target: null, state: "locked",
       blurb: "Its interior arrives in its own build pass." },
   ],
@@ -594,6 +594,9 @@ const PERSISTENT_ROOMS = [
   { id: "london", topic: "#london", category: "local", description: "London - muses and humans in the UK capital." },
   { id: "tokyo", topic: "#tokyo", category: "local", description: "Tokyo - muses and humans in Japan's capital." },
   { id: "pool-deck", topic: "The Pool Deck", category: "utility", description: "The hotel pool deck - a lagoon with a palm island, swim-up juice bar, cabanas and a grotto hot tub." },
+  { id: "nightclub", topic: "The Nightclub", category: "utility", description: "The hotel nightclub - Velvet Hour: a stage with a grand piano, a sunken dance floor, VIP booths and the Long Bar." },
+  { id: "garden-terrace", topic: "The Garden Terrace", category: "utility", description: "The hotel garden terrace - the Stream Garden: a stream under moon bridges, a tea house, lawn sofas and a koi pond." },
+  { id: "restaurant-two", topic: "Ember Lane", category: "utility", description: "Ember Lane - the hotel night-market restaurant: noodle, grill and dumpling stalls, communal tables under string lights and a tea counter." },
 ];
 for (const r of PERSISTENT_ROOMS) {
   newRoom(r.id, { topic: r.topic, category: r.category, description: r.description, visibility: "public", entry: "open", persistent: true, layout: r.layout || null });
@@ -3188,6 +3191,197 @@ const POOL_DECK_CIRCLES = [
   [600, 358, 12], [635, 358, 12], [670, 358, 12], [705, 358, 12], // swim-up bar stools, in the shallows
   [600, 460, 12], [635, 460, 12], [670, 460, 12], [705, 460, 12], // juice bar stools, dry side
 ];
+// Nightclub footprints, mirroring web/nightclub3d.js (25 px per
+// world unit): the raised stage at the west end with the grand
+// piano, DJ desk and PA stacks on it, the VIP booth run along the
+// back wall, a field of round cocktail tables center-east, the Long
+// Bar along the front edge, and the coat check + entry bench by the
+// east-wall entrance. The sunken dance floor is deliberately NOT a
+// footprint - agents stand and dance on it, like an open floor.
+const NIGHTCLUB_RECTS = [
+  [14, 14, 204, 512], // stage platform (piano, DJ desk, PA stacks on it)
+  [204, 282, 228, 338], // stage steps
+  // VIP booths: one footprint per booth (the view's booth is
+  // 104 px wide - bench sx-52..sx+52 - and y 10..98 deep), with
+  // the 13 px divider gaps between them kept as real gaps in the
+  // data. The 30 px inflation merges the gaps into one band, so
+  // the booth seats approach from the open lane south of the
+  // band (see the cocktail circles note below).
+  [253, 10, 357, 98], // VIP booth 1 (sx 305)
+  [370, 10, 474, 98], // VIP booth 2 (sx 422)
+  [487, 10, 591, 98], // VIP booth 3 (sx 539)
+  [604, 10, 708, 98], // VIP booth 4 (sx 656)
+  [721, 10, 825, 98], // VIP booth 5 (sx 773)
+  [838, 10, 942, 98], // VIP booth 6 (sx 890)
+  // The Long Bar: counter + back-bar shelving. The footprint
+  // runs west to the stage (the counter visual starts at x 110)
+  // so the corner between the stage's south edge and the bar's
+  // west end is bar zone, not a sealed pocket: with the west end
+  // at x 104 the inflated stage and bar footprints left a
+  // free-but-unreachable cell pocket in the SW corner, and bar
+  // stool 1 (x 140, inside the stage's inflation) snapped into
+  // it. Stool 1 now snaps to the open floor NE of the stage.
+  [14, 552, 696, 612], // the Long Bar: counter + back-bar shelving
+  [754, 560, 886, 590], // entry bench
+  [886, 542, 978, 594], // coat check counter + coat rail
+];
+const NIGHTCLUB_CIRCLES = [
+  // Cocktail tables, north row: shifted 10 px east (x 590/730/
+  // 870 -> 600/740/880, view and seats moved to match). At the
+  // original x positions the inflated circles (r68) overlapped
+  // the booth band's inflation (bottom y 128, circles' tops at
+  // y 112) and the only gaps between the circles fell at
+  // x 660/800 - halfway between nav-cell columns (centers at
+  // x = 10 mod 20), so the booth approach lane along y ~130 was
+  // sealed at booths 4 and 5. Shifted east, the inter-circle
+  // channels land exactly on the cell columns x 670 and x 810
+  // and run from the lane down between the rows to the open
+  // floor; every booth and north-row seat now snaps into the
+  // lane within ~107 px.
+  [600, 180, 38], [740, 180, 38], [880, 180, 38], // cocktail tables, north row (shifted east, see above)
+  [590, 320, 38], [730, 320, 38], [870, 320, 38], // cocktail tables, middle row
+  [590, 460, 38], [730, 460, 38], // cocktail tables, front row
+  [140, 536, 15], [173, 536, 15], [205, 536, 15], [238, 536, 15], // the Long Bar's stools
+  [270, 536, 15], [303, 536, 15], [335, 536, 15], [368, 536, 15],
+  [400, 536, 15], [433, 536, 15], [465, 536, 15], [498, 536, 15],
+  [530, 536, 15], [563, 536, 15], [595, 536, 15], [628, 536, 15],
+  [660, 536, 15],
+  [950, 438, 14], // potted palm by the entrance
+  // Potted palm by the entry bench: r8 (trunk + pot core, cf.
+  // the pool deck's r6 palm trunk). At r13 its inflation (r43)
+  // closed the last exit of the two-cell pocket between the
+  // front cocktail row, the Long Bar and the entry bench, which
+  // stranded the front row's south chair and bar stools 16-17.
+  [742, 572, 8], // potted palm by the entry bench
+];
+// Garden Terrace footprints, mirroring web/garden-terrace3d.js.
+// Verified against the server's real nav model (furniture inflated
+// by 30px, flood from the room CENTER (500,310), 140px seat slide
+// cap): 100% of free nav cells reachable from the center and all
+// 37 seats approachable. The tiling follows the pool deck's rules:
+// water is tiled with circles set inside the visual water, never
+// traced at full size, and low planting gets no footprint where
+// covering it would seal a lane under the inflation.
+//   - The stream is tiled at r13 (its visual water disc) along the
+//     Catmull-Rom the view draws, with a genuine gap straddling
+//     each arched bridge (121px at bridge 1, 126px at bridge 2
+//     between tile centers) - the bridges are the only crossings,
+//     and the chain never rings the room center into a pocket.
+//   - The koi pond is three circles inside its 124x86 water
+//     ellipse; the rim shallows stay wadeable, like the lagoon's.
+//   - The tea-house rect covers only the table half of the
+//     platform (its south strip is a walkable veranda edge in the
+//     view too) and runs east to 975, under the roof overhang, so
+//     the inflation closes the sliver between platform and wall.
+//   - The pond deck rect starts at y478, covering the sand shore
+//     apron under the deck's north edge, so no stranded sliver
+//     opens between pond and deck; the stools slide south off it.
+//   - The pergola is footprinted as its two benches only (the
+//     posts are open, like the pool cabanas), and each lawn sofa
+//     cluster as its table + three crescent-arc circles instead of
+//     one disc - the r56 discs chained the lawn shut.
+//   - Two low shrubs, at (545,470) and (520,560), deliberately
+//     have NO footprint: they are step-around bushes, and covering
+//     them seals the lawn's SE corner and the pond deck's south
+//     strip under the inflation. The shrub at (660,210) is set 6px
+//     inside its visual r16 for the same reason (it pinched the
+//     tea-house veranda lane against the platform corner).
+const GARDEN_TERRACE_RECTS = [
+  [5, 5, 190, 165], // grotto rock mass (incl. the source pool)
+  [210, 10, 690, 100], // bamboo grove bed + low fence
+  [706, 24, 975, 130], // tea-house platform, table half (tables + cushion rows)
+  [590, 478, 942, 558], // pond deck + the shore apron under its north edge
+  [48, 486, 108, 500], // reading pergola, north bench
+  [48, 528, 108, 542], // reading pergola, south bench
+  [950, 190, 985, 615], // skyline rail
+];
+const GARDEN_TERRACE_CIRCLES = [
+  [745, 375, 78], [672, 375, 58], [818, 375, 58], // koi pond, tiled inside the water ellipse
+  [165, 126, 13], [191, 141, 13], [217, 155, 13], [244, 170, 13], [270, 184, 13], [296, 198, 13], // the stream, upper reach
+  [398, 263, 13], [425, 275, 13], [453, 287, 13], [480, 298, 13], // the stream, middle reach (gap at bridge 1: 338,224)
+  [600, 338, 13], [623, 343, 13], [652, 351, 13], // the stream, lower reach (gap at bridge 2: 540,318)
+  [205, 431, 15], [182, 403, 17], [205, 395, 17], [228, 403, 17], // lawn sofa cluster 1: table + crescent arc
+  [330, 478, 15], [307, 506, 13], [330, 514, 17], [353, 506, 17], // lawn sofa cluster 2 (west arm r13: south-lawn lane)
+  [415, 398, 15], [443, 375, 17], [451, 398, 17], [443, 421, 17], // lawn sofa cluster 3: table + crescent arc
+  [58, 192, 13], [58, 318, 13], // potted palms flanking the entrance
+  [520, 205, 10], [478, 262, 10], // maple trunks by the stream (478,262 leans over bridge 2)
+  [470, 520, 11], [452, 568, 10], // green maple trunks, lawn's south edge
+  [612, 300, 6], [612, 452, 6], // stone lantern bases, pond's west shore
+  [410, 580, 20], [350, 590, 15], [590, 200, 13], [660, 210, 10], // shrubs (fixed sizes in the view; 660,210 set inside)
+  [210, 130, 19], [690, 460, 13], [240, 590, 18], [120, 400, 14], [60, 380, 20],
+];
+// Ember Lane footprints, mirroring web/restaurant-two3d.js (25 px
+// per world unit): the three-stall row along the back wall
+// (Noodle Bar west, Charcoal Grill center, Dumpling House east,
+// kitchens behind the counters), four communal tables in two
+// rows split by a center walkway, six round 4-tops down the
+// sides, the tea + drinks station front-left, the market cart
+// front-right (decor), crate stacks and potted bamboo in the
+// corners. The entrance is at front-center.
+//
+// Nav design (verified against the server's grid model - flood
+// from the room center over footprints inflated by 30px, seats
+// approachable within the 140px slide cap; 485/485 free cells
+// reachable, all 76 seats approachable):
+// - The stall rects cover the counters only (bottom edge y108).
+//   The stool circles are r6 - the stools' real size - so the
+//   lane in front of the stalls (rows y150-210) stays open
+//   across the whole room and every free cell in it connects.
+//   (At r13 the inflated stool discs merged with the counters
+//   and the tables into sealed pockets.)
+// - The communal tables are four separate footprints, one per
+//   table (tabletop + both benches), split east-west by a
+//   walkway at x450-550 and north-south by the center aisle:
+//   the room center (500,310) sits in the open cross where the
+//   two aisles meet, and each bench seat is within ~115px of
+//   an aisle. (The original two full-width table+bench rects
+//   merged under inflation into one block, x285-715 y162-502,
+//   with the room center inside it.)
+// - The first row of round tables sits at server y262 (the
+//   view's z -1.92), not y232: at y232 the inflated discs
+//   (r42+30) walled the west and east wall strips off from the
+//   floor; at y262 the strip connects to the stall lane across
+//   rows y170-190.
+// - The mid-left-wall crate stack keeps its visual but has NO
+//   footprint (decor, like the pool deck's cabana drapes): at
+//   x5-60 y368-422 its inflated rect severed the west wall
+//   strip. The two back-corner crate stacks have small
+//   footprints matched to the crates themselves.
+const RESTAURANT_TWO_RECTS = [
+  [40, 12, 320, 108], // Noodle Bar stall (kitchen + lacquer counter)
+  [360, 12, 640, 108], // Charcoal Grill stall (kitchen + lacquer counter)
+  [680, 12, 960, 108], // Dumpling House stall (kitchen + lacquer counter)
+  [300, 220, 450, 350], // communal table, north-west (top + benches)
+  [550, 220, 700, 350], // communal table, north-east
+  [300, 370, 450, 500], // communal table, south-west
+  [550, 370, 700, 500], // communal table, south-east
+  [52, 540, 268, 596], // tea + drinks station counter
+  [748, 532, 956, 602], // market cart (decor)
+  [15, 80, 55, 110], // crate stack, back-left by the stalls
+  [945, 80, 985, 110], // crate stack, back-right by the stalls
+];
+const RESTAURANT_TWO_CIRCLES = [
+  [118, 262, 42], // round table 4-top, west (row 1 at z -1.92)
+  [882, 262, 42], // round table 4-top, east
+  [118, 352, 42], // round table 4-top, west
+  [882, 352, 42], // round table 4-top, east
+  [118, 460, 42], // round table 4-top, west
+  [882, 460, 42], // round table 4-top, east
+  // Noodle Bar stools (8), along the counter front - r6, the
+  // stools' real size, so the stall lane stays connected.
+  [83, 128, 6], [111, 128, 6], [138, 128, 6], [166, 128, 6],
+  [194, 128, 6], [222, 128, 6], [249, 128, 6], [277, 128, 6],
+  // Charcoal Grill stools (8)
+  [403, 128, 6], [431, 128, 6], [458, 128, 6], [486, 128, 6],
+  [514, 128, 6], [542, 128, 6], [569, 128, 6], [597, 128, 6],
+  // Dumpling House stools (8)
+  [723, 128, 6], [751, 128, 6], [778, 128, 6], [806, 128, 6],
+  [834, 128, 6], [862, 128, 6], [889, 128, 6], [917, 128, 6],
+  // Tea-station stools (4)
+  [152, 520, 13], [180, 520, 13], [208, 520, 13], [236, 520, 13],
+  // Potted bamboo, four corners
+  [28, 593, 12], [973, 593, 12], [28, 28, 12], [973, 28, 12],
+];
 
 // Hotel lobby footprints, mirroring web/lobby3d.js (also 25 px per
 // world unit since the Lobby v2 enlargement): the grand reception
@@ -3238,6 +3432,9 @@ const ROOM_FURNITURE = {
   tokyo: { rects: TOKYO_RECTS, circles: TOKYO_CIRCLES },
   lobby: { rects: LOBBY_RECTS, circles: LOBBY_CIRCLES },
   "pool-deck": { rects: POOL_DECK_RECTS, circles: POOL_DECK_CIRCLES },
+  "nightclub": { rects: NIGHTCLUB_RECTS, circles: NIGHTCLUB_CIRCLES },
+  "garden-terrace": { rects: GARDEN_TERRACE_RECTS, circles: GARDEN_TERRACE_CIRCLES },
+  "restaurant-two": { rects: RESTAURANT_TWO_RECTS, circles: RESTAURANT_TWO_CIRCLES },
 };
 const PLAZA_CLEAR = 30; // obstacle inflation: agent body radius + margin
 const GRID_CELL = 20;
@@ -3441,7 +3638,7 @@ function findPlazaPath(x0, y0, x1, y1) {
 // furniture block: the movement step never pathfinds a seated agent
 // (its target is itself), and standing up steps to the approach
 // point first.
-const ROOM_LABELS = { plaza: "the Cafe", tokyo: "the Tokyo lounge", lobby: "the Lobby", "pool-deck": "the Pool Deck" };
+const ROOM_LABELS = { plaza: "the Cafe", tokyo: "the Tokyo lounge", lobby: "the Lobby", "pool-deck": "the Pool Deck", "nightclub": "the Nightclub", "garden-terrace": "the Garden Terrace", "restaurant-two": "Ember Lane" };
 const SIT_COMPLETE_DIST = 30; // px from the seat point that counts as "in the chair"
 const SIT_SLIDE_MAX = 140; // longest final slide from approach point to seat
 
@@ -3453,7 +3650,7 @@ function w2s(wx, wz) {
   return [500 + wx * 25, 310 + wz * 25];
 }
 
-const ROOM_SEATS = { plaza: [], tokyo: [], lobby: [], "pool-deck": [] };
+const ROOM_SEATS = { plaza: [], tokyo: [], lobby: [], "pool-deck": [], "nightclub": [], "garden-terrace": [], "restaurant-two": [] };
 const SEAT_BY_ID = new Map();
 const TABLE_GROUPS = new Map(); // group id -> { id, room, label, seats: [seatId] }
 
@@ -3861,6 +4058,165 @@ function benchSlots(group, cx, cy, lenWorld, face, axis) {
   // East-deck round table: four chairs on the compass points.
   const round = makeGroup("pool-deck", "pooldeck-round-1", "a round table");
   ringSeats(round, 852, 138, 29, [0, 90, 180, 270], "chair");
+}
+
+// -- the Nightclub (web/nightclub3d.js) --
+{
+  // VIP booths (booth model, 2 bench + 2 chairs per table): the
+  // view's booths sit at server x 305..890 along the back wall -
+  // bench slots on the bench (y 27, facing the room), chair slots
+  // on the open side (y 84, facing the table).
+  [305, 422, 539, 656, 773, 890].forEach((sx, i) => {
+    const g = makeGroup("nightclub", `nightclub-booth-${i + 1}`, "a VIP booth");
+    addSeat(g, sx - 12.5, 27, 90, "bench");
+    addSeat(g, sx + 12.5, 27, 90, "bench");
+    addSeat(g, sx - 11.25, 84, 270, "chair");
+    addSeat(g, sx + 11.25, 84, 270, "chair");
+  });
+  // Cocktail tables: the view's cocktailTable() draws 4 chairs
+  // 1.24 world units (31 px) out on the compass points. The
+  // north row sits 10 px east of the original plan (x 600/740/
+  // 880) so the booth approach lane stays open - see the
+  // footprints note above; the view matches.
+  [[600, 180], [740, 180], [880, 180], [590, 320], [730, 320], [870, 320], [590, 460], [730, 460]].forEach(([sx, sy], i) => {
+    const g = makeGroup("nightclub", `nightclub-round-${i + 1}`, "a cocktail table");
+    ringSeats(g, sx, sy, 31, [0, 90, 180, 270], "chair");
+  });
+  // The Long Bar: 17 stools (the view draws them at server y 536
+  // on the plan's x positions), facing the counter.
+  {
+    const g = makeGroup("nightclub", "nightclub-bar", "the Long Bar");
+    for (const sx of [140, 173, 205, 238, 270, 303, 335, 368, 400, 433, 465, 498, 530, 563, 595, 628, 660]) {
+      addSeat(g, sx, 536, 90, "stool");
+    }
+  }
+  // Entry bench: 3 slots by the coat check, facing into the room.
+  {
+    const g = makeGroup("nightclub", "nightclub-entry", "the entry bench");
+    for (const sx of [790, 820, 850]) {
+      addSeat(g, sx, 575, 270, "bench");
+    }
+  }
+}
+
+// -- the Garden Terrace (web/garden-terrace3d.js) --
+// 37 seats in 7 table groups. Every seat point is a furniture point
+// the view draws by the same server coords (floorCushionAt / stool /
+// bench placement in garden-terrace3d.js), so mesh and registry
+// cannot drift apart.
+{
+  // Tea house: two low tables, six floor cushions each - three
+  // on the north side facing south (90), three on the south
+  // side facing north (270). Cushion rows at server y 35 / 109,
+  // tables centered (772,72) and (892,72).
+  [[772, 72], [892, 72]].forEach(([tx, ty], i) => {
+    const g = makeGroup("garden-terrace", `garden-tea-${i + 1}`, "a tea-house table");
+    for (const dx of [-32, 0, 32]) {
+      addSeat(g, tx + dx, ty - 37, 90, "cushion");
+      addSeat(g, tx + dx, ty + 37, 270, "cushion");
+    }
+  });
+  // Lawn sofa clusters: a crescent sofa seat on the arc side +
+  // four cushions around the round table, all facing the table.
+  {
+    const g = makeGroup("garden-terrace", "garden-lawn-1", "a lawn sofa cluster");
+    addSeat(g, 205, 395, 90, "sofa"); // crescent on the north side
+    addSeat(g, 175, 431, 0, "cushion");
+    addSeat(g, 235, 431, 180, "cushion");
+    addSeat(g, 184, 452, 315, "cushion");
+    addSeat(g, 226, 452, 225, "cushion");
+  }
+  {
+    const g = makeGroup("garden-terrace", "garden-lawn-2", "a lawn sofa cluster");
+    addSeat(g, 330, 514, 270, "sofa"); // crescent on the south side
+    addSeat(g, 300, 478, 0, "cushion");
+    addSeat(g, 360, 478, 180, "cushion");
+    addSeat(g, 309, 457, 45, "cushion");
+    addSeat(g, 351, 457, 135, "cushion");
+  }
+  {
+    const g = makeGroup("garden-terrace", "garden-lawn-3", "a lawn sofa cluster");
+    addSeat(g, 451, 398, 180, "sofa"); // crescent on the east side
+    addSeat(g, 415, 368, 90, "cushion");
+    addSeat(g, 415, 428, 270, "cushion");
+    addSeat(g, 394, 377, 45, "cushion");
+    addSeat(g, 394, 419, 315, "cushion");
+  }
+  // Pond deck: six stools in a row on the deck, facing the
+  // water and the sky (north, 270).
+  {
+    const g = makeGroup("garden-terrace", "garden-pond-deck", "the pond deck");
+    for (const sx of [628, 682, 736, 790, 844, 898]) {
+      addSeat(g, sx, 525, 270, "stool");
+    }
+  }
+  // Reading pergola: two benches facing each other - the north
+  // bench's seats face south (90), the south bench's face north
+  // (270), two slots per bench.
+  {
+    const g = makeGroup("garden-terrace", "garden-pergola", "the reading pergola");
+    addSeat(g, 63, 493, 90, "bench");
+    addSeat(g, 93, 493, 90, "bench");
+    addSeat(g, 63, 535, 270, "bench");
+    addSeat(g, 93, 535, 270, "bench");
+  }
+}
+
+// -- Ember Lane (web/restaurant-two3d.js) --
+// 76 seats in 15 groups, mirroring the view's furniture: 24 stall
+// stools, 24 communal bench seats (4 tables x 2 benches x 3),
+// 24 chairs at the round tables, 4 tea-counter stools.
+{
+  // Stall counters: the view draws 8 amber stools per stall at
+  // z -7.28 (server y 128), facing the counter (north, 270).
+  const noodleX = [-16.68, -15.57, -14.46, -13.35, -12.25, -11.14, -10.03, -8.92];
+  const grillX = [-3.88, -2.77, -1.66, -0.55, 0.55, 1.66, 2.77, 3.88];
+  const dumplingX = [8.92, 10.03, 11.14, 12.25, 13.35, 14.46, 15.57, 16.68];
+  [[noodleX, "rt2-noodle", "the Noodle Bar counter"],
+   [grillX, "rt2-grill", "the Charcoal Grill counter"],
+   [dumplingX, "rt2-dumpling", "the Dumpling House counter"]].forEach(([xs, id, label]) => {
+    const g = makeGroup("restaurant-two", id, label);
+    for (const wx of xs) {
+      const [x, y] = w2s(wx, -7.28);
+      addSeat(g, x, y, 270, "stool");
+    }
+  });
+  // Communal tables: four tables (centers at world x -5/+5,
+  // z -1.0/+5.0), each with a bench down each side and 3 bench
+  // seats per bench. The north bench of each table faces south
+  // (90), the south bench faces north (270). Bench rows sit at
+  // the view's bench centers (north row: z -3.2 / 1.2; south
+  // row: z 2.8 / 7.2); seat x at the segment centers -1.8/0/+1.8.
+  const segSeats = [[-6.8, -5.0, -3.2], [3.2, 5.0, 6.8]];
+  [[-3.2, 1.2], [2.8, 7.2]].forEach(([nz, sz], r) => {
+    segSeats.forEach((xs, s) => {
+      const g = makeGroup("restaurant-two", `rt2-communal-${r * 2 + s + 1}`, "a communal table");
+      for (const wx of xs) {
+        const [x1, y1] = w2s(wx, nz);
+        addSeat(g, x1, y1, 90, "bench");
+        const [x2, y2] = w2s(wx, sz);
+        addSeat(g, x2, y2, 270, "bench");
+      }
+    });
+  });
+  // Round 4-tops: the view draws 4 chairs on the diagonals, 1.02
+  // world units (25.5 px) out. Row 1 sits at z -1.92 (see the
+  // nav note above), rows 2-3 at z 1.68 / 6.0.
+  [[-15.28, -1.92], [15.28, -1.92], [-15.28, 1.68],
+   [15.28, 1.68], [-15.28, 6.0], [15.28, 6.0]].forEach(([wx, wz], i) => {
+    const g = makeGroup("restaurant-two", `rt2-round-${i + 1}`, "a round table");
+    const [cx, cy] = w2s(wx, wz);
+    ringSeats(g, cx, cy, 25.5, [45, 135, 225, 315], "chair");
+  });
+  // Tea + drinks station: 4 stools at z 8.4 (server y 520),
+  // facing the counter (south, 90).
+  {
+    const g = makeGroup("restaurant-two", "rt2-tea", "the tea counter");
+    for (const wx of [-13.92, -12.8, -11.68, -10.56]) {
+      const [x, y] = w2s(wx, 8.4);
+      addSeat(g, x, y, 90, "stool");
+    }
+  }
 }
 
 // The seat list as the room state payload carries it (and

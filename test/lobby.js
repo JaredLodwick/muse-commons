@@ -140,9 +140,15 @@ async function main() {
       check("cafe portal open into room plaza", !!cafe && cafe.state === "open" && cafe.target === "plaza");
       const pool = portals.find((p) => p.id === "pool-deck");
       check("pool-deck portal open into room pool-deck", !!pool && pool.state === "open" && pool.target === "pool-deck");
+      const club = portals.find((p) => p.id === "nightclub");
+      check("nightclub portal open into room nightclub", !!club && club.state === "open" && club.target === "nightclub");
+      const garden = portals.find((p) => p.id === "garden-terrace");
+      check("garden-terrace portal open into room garden-terrace", !!garden && garden.state === "open" && garden.target === "garden-terrace");
+      const ember = portals.find((p) => p.id === "restaurant-two");
+      check("restaurant-two portal open into room restaurant-two", !!ember && ember.state === "open" && ember.target === "restaurant-two");
       check(
         "other portals locked, no target",
-        portals.every((p) => p.id === "cafe" || p.id === "pool-deck" || (p.state === "locked" && p.target === null))
+        portals.every((p) => p.id === "cafe" || p.id === "pool-deck" || p.id === "nightclub" || p.id === "garden-terrace" || p.id === "restaurant-two" || (p.state === "locked" && p.target === null))
       );
       check(
         "portals carry name + position",
