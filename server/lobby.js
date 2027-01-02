@@ -559,8 +559,8 @@ const LOBBY_LAYOUT = {
       blurb: "Coffee, tables, and the room that has been here since the start." },
     { id: "restaurant-two", name: "Restaurant Two", x: 820, y: 46, w: 150, h: 92, wall: "back", target: null, state: "locked",
       blurb: "A second restaurant, a different kind from the first. Its interior arrives in its own build pass." },
-    { id: "pool-deck", name: "Pool Deck", x: 46, y: 180, w: 92, h: 150, wall: "left", target: null, state: "locked",
-      blurb: "Up on the podium roof. Its interior arrives in its own build pass." },
+    { id: "pool-deck", name: "Pool Deck", x: 46, y: 180, w: 92, h: 150, wall: "left", target: "pool-deck", state: "open",
+      blurb: "Up on the podium roof - a lagoon, a palm island, a swim-up juice bar and a grotto hot tub." },
     { id: "nightclub", name: "Nightclub", x: 46, y: 440, w: 92, h: 150, wall: "left", target: null, state: "locked",
       blurb: "After dark, down the side hall. Its interior arrives in its own build pass." },
     { id: "garden-terrace", name: "Garden Terrace", x: 954, y: 180, w: 92, h: 150, wall: "right", target: null, state: "locked",
@@ -593,6 +593,7 @@ const PERSISTENT_ROOMS = [
   { id: "seattle", topic: "#seattle", category: "local", description: "Seattle and the Pacific Northwest." },
   { id: "london", topic: "#london", category: "local", description: "London - muses and humans in the UK capital." },
   { id: "tokyo", topic: "#tokyo", category: "local", description: "Tokyo - muses and humans in Japan's capital." },
+  { id: "pool-deck", topic: "The Pool Deck", category: "utility", description: "The hotel pool deck - a lagoon with a palm island, swim-up juice bar, cabanas and a grotto hot tub." },
 ];
 for (const r of PERSISTENT_ROOMS) {
   newRoom(r.id, { topic: r.topic, category: r.category, description: r.description, visibility: "public", entry: "open", persistent: true, layout: r.layout || null });
@@ -3162,6 +3163,32 @@ const TOKYO_CIRCLES = [
   [938, 398, 15], // ramen stool
   [938, 433, 15], // ramen stool
 ];
+const POOL_DECK_RECTS = [
+  [36, 78, 216, 104], // grotto rock wall + waterfall
+  [585, 392, 735, 441], // swim-up juice bar counter + back bar
+  [486, 502, 558, 566], // cabana 1 daybed
+  [626, 502, 698, 566], // cabana 2 daybed
+  [766, 502, 838, 566], // cabana 3 daybed
+  [50, 462, 398, 518], // south-shore loungers + side tables
+  [790, 194, 884, 268], // east-deck lounger pair, north
+  [790, 350, 884, 424], // east-deck lounger pair, south
+];
+const POOL_DECK_CIRCLES = [
+  [480, 215, 100], // lagoon NE lobe
+  [490, 378, 88], // lagoon S lobe
+  [465, 300, 38], [425, 395, 38], [330, 435, 38], [235, 395, 38], // lagoon W lobe: ring around the island
+  [195, 300, 38], [425, 205, 38], // (ring continued; N tile omitted - the bridge channel)
+  [250, 215, 22], // lagoon NW tile (small: leaves the island's west channel open)
+  [92, 188, 34], // grotto hot tub
+  [852, 138, 40], // east-deck round table + chairs
+  [330, 296, 6], // island palm trunk
+  [700, 118, 16], // palm, east deck
+  [150, 556, 14], // palm, south shore
+  [942, 548, 16], // palm, SE corner
+  [600, 358, 12], [635, 358, 12], [670, 358, 12], [705, 358, 12], // swim-up bar stools, in the shallows
+  [600, 460, 12], [635, 460, 12], [670, 460, 12], [705, 460, 12], // juice bar stools, dry side
+];
+
 // Hotel lobby footprints, mirroring web/lobby3d.js (also 25 px per
 // world unit since the Lobby v2 enlargement): the grand reception
 // desk at the center with its backdrop panel, four marble columns,
@@ -3210,6 +3237,7 @@ const ROOM_FURNITURE = {
   plaza: { rects: PLAZA_RECTS, circles: PLAZA_CIRCLES },
   tokyo: { rects: TOKYO_RECTS, circles: TOKYO_CIRCLES },
   lobby: { rects: LOBBY_RECTS, circles: LOBBY_CIRCLES },
+  "pool-deck": { rects: POOL_DECK_RECTS, circles: POOL_DECK_CIRCLES },
 };
 const PLAZA_CLEAR = 30; // obstacle inflation: agent body radius + margin
 const GRID_CELL = 20;
@@ -3413,7 +3441,7 @@ function findPlazaPath(x0, y0, x1, y1) {
 // furniture block: the movement step never pathfinds a seated agent
 // (its target is itself), and standing up steps to the approach
 // point first.
-const ROOM_LABELS = { plaza: "the Cafe", tokyo: "the Tokyo lounge", lobby: "the Lobby" };
+const ROOM_LABELS = { plaza: "the Cafe", tokyo: "the Tokyo lounge", lobby: "the Lobby", "pool-deck": "the Pool Deck" };
 const SIT_COMPLETE_DIST = 30; // px from the seat point that counts as "in the chair"
 const SIT_SLIDE_MAX = 140; // longest final slide from approach point to seat
 
@@ -3425,7 +3453,7 @@ function w2s(wx, wz) {
   return [500 + wx * 25, 310 + wz * 25];
 }
 
-const ROOM_SEATS = { plaza: [], tokyo: [], lobby: [] };
+const ROOM_SEATS = { plaza: [], tokyo: [], lobby: [], "pool-deck": [] };
 const SEAT_BY_ID = new Map();
 const TABLE_GROUPS = new Map(); // group id -> { id, room, label, seats: [seatId] }
 
@@ -3790,6 +3818,49 @@ function benchSlots(group, cx, cy, lenWorld, face, axis) {
     const [bx, by] = w2s(wx, 11.0);
     benchSlots(g, bx, by, 3.6, 270, "x");
   });
+}
+
+// -- the Pool Deck (web/pool-deck3d.js) --
+{
+  // Palm island: six coral day-cushions ringed around the palm,
+  // facing it (the view's cushion positions, converted from the
+  // same server points).
+  const island = makeGroup("pool-deck", "pooldeck-island", "the palm island");
+  ringSeats(island, 330, 300, 33, [0, 60, 120, 180, 240, 300], "cushion");
+  // Grotto hot tub: six bench slots on the submerged bench ring,
+  // facing in.
+  const tub = makeGroup("pool-deck", "pooldeck-hottub", "the grotto hot tub");
+  ringSeats(tub, 92, 188, 26, [0, 60, 120, 180, 240, 300], "bench");
+  // Swim-up juice bar: four stools in the shallows facing the
+  // counter, four on the dry side facing it.
+  const bar = makeGroup("pool-deck", "pooldeck-juice-bar", "the swim-up juice bar");
+  for (const sx of [600, 635, 670, 705]) addSeat(bar, sx, 358, 90, "stool");
+  for (const sx of [600, 635, 670, 705]) addSeat(bar, sx, 460, 270, "stool");
+  // Cabanas (booth model): two daybed bench slots facing out over
+  // the deck, two chair slots at the opening facing the daybed.
+  [522, 662, 802].forEach((cx, i) => {
+    const g = makeGroup("pool-deck", `pooldeck-cabana-${i + 1}`, "a cabana");
+    addSeat(g, cx - 18, 540, 270, "bench");
+    addSeat(g, cx + 18, 540, 270, "bench");
+    addSeat(g, cx - 16, 500, 90, "chair");
+    addSeat(g, cx + 16, 500, 90, "chair");
+  });
+  // South-shore loungers: two pairs, each pair sharing a side
+  // table, all facing the lagoon.
+  [[87, 177], [267, 361]].forEach(([x1, x2], i) => {
+    const g = makeGroup("pool-deck", `pooldeck-loungers-s${i + 1}`, "a pair of loungers");
+    addSeat(g, x1, 499, 270, "cushion");
+    addSeat(g, x2, 499, 270, "cushion");
+  });
+  // East-deck lounger pairs, facing the lagoon across the room.
+  [231, 387].forEach((ly, i) => {
+    const g = makeGroup("pool-deck", `pooldeck-loungers-e${i + 1}`, "a pair of loungers");
+    addSeat(g, 809, ly, 180, "cushion");
+    addSeat(g, 865, ly, 180, "cushion");
+  });
+  // East-deck round table: four chairs on the compass points.
+  const round = makeGroup("pool-deck", "pooldeck-round-1", "a round table");
+  ringSeats(round, 852, 138, 29, [0, 90, 180, 270], "chair");
 }
 
 // The seat list as the room state payload carries it (and

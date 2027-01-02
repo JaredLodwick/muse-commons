@@ -138,9 +138,11 @@ async function main() {
       );
       const cafe = portals.find((p) => p.id === "cafe");
       check("cafe portal open into room plaza", !!cafe && cafe.state === "open" && cafe.target === "plaza");
+      const pool = portals.find((p) => p.id === "pool-deck");
+      check("pool-deck portal open into room pool-deck", !!pool && pool.state === "open" && pool.target === "pool-deck");
       check(
         "other portals locked, no target",
-        portals.every((p) => p.id === "cafe" || (p.state === "locked" && p.target === null))
+        portals.every((p) => p.id === "cafe" || p.id === "pool-deck" || (p.state === "locked" && p.target === null))
       );
       check(
         "portals carry name + position",

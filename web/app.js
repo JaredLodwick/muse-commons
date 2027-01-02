@@ -3430,6 +3430,7 @@ const ROOM3D_MODULES = {
   seattle: ["seattle3d.js", "createSeattleView"],
   london: ["london3d.js", "createLondonView"],
   tokyo: ["tokyo3d.js", "createTokyoView"],
+  "pool-deck": ["pool-deck3d.js", "createPoolDeckView"],
 };
 const roomViews = {}; // room_id -> live view instance (at most one)
 const room3dFailed = {}; // room_id -> true after a load failure
