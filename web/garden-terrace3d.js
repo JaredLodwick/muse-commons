@@ -181,7 +181,8 @@ export function createGardenTerraceView(container, opts = {}) {
   scene.add(sun);
   scene.add(sun.target);
   const glowLights = [];
-  for (const [lx, lz] of [[13.3, -8.4], [-16.3, 8.1], [10.6, 8.6], [-16.2, -9.2]]) {
+  for (const [lx, lz] of [[13.3, -8.4], [-16.3, 8.1], [10.6, 8.6], [-16.2, -9.2],
+    [-7.5, 5.2], [4.5, 0.5]]) { // pass four: fills over the lawn clusters and the stream lanterns
     const pl = new THREE.PointLight(0xffc98a, 12, 14, 1.8);
     pl.position.set(lx, 2.7, lz);
     scene.add(pl);
@@ -238,13 +239,16 @@ export function createGardenTerraceView(container, opts = {}) {
     scene.background.setHex(st.bg);
     hemi.color.setHex(st.hemiSky);
     hemi.groundColor.setHex(st.hemiGround);
-    hemi.intensity = st.hemiInt;
+    // Night legibility floor (pass four): moonlit, not daylight -
+    // the night ends of hemi / ambient and the lantern pools lift
+    // with (1 - dayFactor); daytime values are untouched.
+    hemi.intensity = st.hemiInt + 0.14 * (1 - st.dayFactor);
     amb.color.setHex(st.ambColor);
-    amb.intensity = st.ambInt;
+    amb.intensity = st.ambInt + 0.08 * (1 - st.dayFactor);
     sun.position.set(st.dir.pos[0], st.dir.pos[1], st.dir.pos[2]);
     sun.color.setHex(st.dir.color);
     sun.intensity = st.dir.intensity;
-    poolBase = st.poolInt;
+    poolBase = st.poolInt * (1 + 0.3 * (1 - st.dayFactor));
     if (REDUCED_MOTION) {
       for (const pl of glowLights) pl.intensity = poolBase;
     }
@@ -254,7 +258,7 @@ export function createGardenTerraceView(container, opts = {}) {
     skylineMat.emissiveIntensity = 0.5 + 0.75 * night;
     lanternMat.emissiveIntensity = 0.7 + 0.95 * night;
     screenMat.emissiveIntensity = 0.06 + 0.28 * night;
-    pondGlow.intensity = 6 * night;
+    pondGlow.intensity = 9 * night;
   }
 
   const room = new THREE.Group();

@@ -258,13 +258,18 @@ export function createNightclubView(container, opts = {}) {
     const st = plazaTimeOfDay(commonsMinutes() / 60);
     hemi.color.setHex(st.hemiSky);
     hemi.groundColor.setHex(st.hemiGround);
-    hemi.intensity = 0.16 + 0.3 * st.dayFactor;
+    // Night legibility floor (pass four): the club stays the
+    // darkest room in the hotel, but the night ends of the hemi /
+    // ambient curves, the moonlight share and the warm pools are
+    // lifted so the booths, tables and bar read as furniture, not
+    // silhouettes. Day ends are unchanged.
+    hemi.intensity = 0.27 + 0.19 * st.dayFactor;
     amb.color.setHex(st.ambColor);
-    amb.intensity = 0.1 + 0.14 * st.dayFactor;
+    amb.intensity = 0.16 + 0.08 * st.dayFactor;
     sun.position.set(st.dir.pos[0], st.dir.pos[1], st.dir.pos[2]);
     sun.color.setHex(st.dir.color);
-    sun.intensity = st.dir.intensity * 0.3;
-    poolBase = st.poolInt * 0.85;
+    sun.intensity = st.dir.intensity * (0.3 + 0.35 * (1 - st.dayFactor));
+    poolBase = st.poolInt * (0.85 + 0.3 * (1 - st.dayFactor));
     if (REDUCED_MOTION) {
       for (const wp of warmPools) wp.pl.intensity = wp.int0 * (poolBase / 12);
     }

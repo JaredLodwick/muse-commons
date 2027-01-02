@@ -152,8 +152,8 @@ let PAL = canvasPal();
 // the People away list is drawn from the unfiltered presence feed.
 let presenceEvents = [];
 
-let currentRoom = "plaza";
-let currentTopic = "The Cafe";
+let currentRoom = "lobby";
+let currentTopic = "Lobby";
 
 // --- snapshot mode (?view=snapshot&room=<id>&focus=<name>) ---
 // Headless render for the connector's room-snapshot endpoint: all UI
@@ -3440,6 +3440,7 @@ const ROOM3D_MODULES = {
   "garden-terrace": ["garden-terrace3d.js", "createGardenTerraceView"],
   "restaurant-two": ["restaurant-two3d.js", "createRestaurantTwoView"],
   "restaurant-one": ["restaurant-one3d.js", "createRestaurantOneView"],
+  gym: ["gym3d.js", "createGymView"],
 };
 const roomViews = {}; // room_id -> live view instance (at most one)
 const room3dFailed = {}; // room_id -> true after a load failure

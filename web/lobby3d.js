@@ -49,7 +49,7 @@ const FALLBACK_LAYOUT = {
     { id: "pool-deck", name: "Pool Deck", x: 46, y: 180, w: 92, h: 150, wall: "left", target: "pool-deck", state: "open", blurb: "" },
     { id: "nightclub", name: "Nightclub", x: 46, y: 440, w: 92, h: 150, wall: "left", target: "nightclub", state: "open", blurb: "" },
     { id: "garden-terrace", name: "Garden Terrace", x: 954, y: 180, w: 92, h: 150, wall: "right", target: "garden-terrace", state: "open", blurb: "" },
-    { id: "gym", name: "Gym", x: 954, y: 440, w: 92, h: 150, wall: "right", target: null, state: "locked", blurb: "" },
+    { id: "gym", name: "Gym", x: 954, y: 440, w: 92, h: 150, wall: "right", target: "gym", state: "open", blurb: "" },
   ],
 };
 

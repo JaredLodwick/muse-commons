@@ -6,11 +6,12 @@
 // under a rock wall and waterfall in the NW corner, coral cabanas
 // and lounger rows on the south shore, and an east deck with a
 // round table and lounger pairs by the entrance from the Lobby.
-// Lagoon windows run along the back wall and a sunset glass wall
-// closes the west end. Fixed dollhouse camera, procedural
-// furniture, little Muse avatar characters - the same
-// construction as plaza3d.js (the Cafe) and tokyo3d.js (the Tokyo
-// lounge), which this module mirrors on purpose.
+// The deck sits on the hotel's top floor: north and east are
+// open sky over a low parapet, and the west edge is the tower's
+// own exterior wall climbing out of frame. Fixed dollhouse
+// camera, procedural furniture, little Muse avatar characters -
+// the same construction as plaza3d.js (the Cafe) and tokyo3d.js
+// (the Tokyo lounge), which this module mirrors on purpose.
 // Server world (1000x620, y-down) maps to floor units at this
 // room's own scale: 1 unit = 25px (PX below, with poolDeckToWorld
 // inside createPoolDeckView) - the same 4x-floor treatment as the
@@ -192,6 +193,15 @@ export function createPoolDeckView(container, opts = {}) {
   const aquaLight = new THREE.PointLight(0x53d8e6, 0, 9, 1.8);
   aquaLight.position.set(6.4, 1.6, 3.4);
   scene.add(aquaLight);
+  // City glow: two warm uplights just past the north and east
+  // parapets, dark by day, that wash the deck edge amber at night
+  // - the city below lighting its own roof.
+  const cityGlowN = new THREE.PointLight(0xff9a4d, 0, 38, 1.7);
+  cityGlowN.position.set(0, 1.0, -HZ - 4.5);
+  scene.add(cityGlowN);
+  const cityGlowE = new THREE.PointLight(0xff9a4d, 0, 38, 1.7);
+  cityGlowE.position.set(HX + 4.5, 1.0, 0);
+  scene.add(cityGlowE);
 
   // Gentle bloom, same vendored passes as the Cafe, Tokyo and Lobby
   // views; any failure leaves plain rendering in place.
@@ -221,9 +231,12 @@ export function createPoolDeckView(container, opts = {}) {
 
   // --- Time of day ---------------------------------------------------
   // Sky and glow follow Commons time (Pacific) through the pure
-  // plazaTimeOfDay() function. Day: the room is bright and the
-  // lagoon sparkles. Night: the room dims, the pendants warm up,
-  // and the underwater lights and the bar's aqua strip come on.
+  // plazaTimeOfDay() function. This deck is OUTDOORS, so the
+  // shared cycle's interior light levels get an open-air boost:
+  // full daylight and a strong sun by day; at night a real
+  // moonlight key, warm city glow off the parapets, and the
+  // pendants and underwater lights on top - dimmer than day,
+  // never murky.
   let poolBase = 12; // pendant pool intensity from the current sky state
   function commonsMinutes() {
     const parts = COMMONS_FMT.formatToParts(new Date(serverNow()));
@@ -240,21 +253,31 @@ export function createPoolDeckView(container, opts = {}) {
     scene.background.setHex(st.bg);
     hemi.color.setHex(st.hemiSky);
     hemi.groundColor.setHex(st.hemiGround);
-    hemi.intensity = st.hemiInt;
+    // Open-air boost over the shared interior levels (see the
+    // note above): brighter sky bounce and fill around the clock,
+    // a stronger sun by day, and a moon key at night that still
+    // throws readable shadows.
+    hemi.intensity = st.hemiInt * 1.3 + 0.1;
     amb.color.setHex(st.ambColor);
-    amb.intensity = st.ambInt;
+    amb.intensity = st.ambInt * 1.35 + 0.06;
     sun.position.set(st.dir.pos[0], st.dir.pos[1], st.dir.pos[2]);
     sun.color.setHex(st.dir.color);
-    sun.intensity = st.dir.intensity;
+    const night = 1 - st.dayFactor;
+    sun.intensity = st.dir.intensity * (1.35 + 0.6 * night);
+    renderer.toneMappingExposure = 1.08 + 0.08 * st.dayFactor;
     poolBase = st.poolInt;
     if (REDUCED_MOTION) {
       for (const pl of lanternLights) pl.intensity = poolBase;
     }
-    const night = 1 - st.dayFactor;
     // Materials built further down; they exist by the time this is
     // first called (end of construction), as in plaza3d.js.
-    skylineMat.emissiveIntensity = 0.7 + 0.55 * night;
-    sunsetMat.emissiveIntensity = 0.85 + 0.35 * night;
+    skyN.day.opacity = st.dayFactor;
+    skyN.night.opacity = night;
+    skyE.day.opacity = st.dayFactor;
+    skyE.night.opacity = night;
+    facadeMat.emissiveIntensity = 1.15 * night;
+    cityGlowN.intensity = 34 * night;
+    cityGlowE.intensity = 34 * night;
     lanternMat.emissiveIntensity = 0.75 + 0.85 * night;
     neonAquaMat.emissiveIntensity = 0.35 + 2.1 * night;
     poolGlowMat.emissiveIntensity = 0.25 + 2.4 * night;
@@ -542,9 +565,10 @@ export function createPoolDeckView(container, opts = {}) {
   shallows.receiveShadow = true;
   room.add(shallows);
 
-  // Walls: warm plaster, teak trim. The back wall carries the
-  // lagoon windows; the west wall is the sunset glass; the east
-  // wall holds the entrance from the Lobby; the front is a low
+  // Enclosure: the hotel's top floor. North and east are open
+  // sky over a low parapet; the west edge is the tower's own
+  // exterior wall climbing out of frame; the east parapet parts
+  // for the entrance from the Lobby; the front keeps the low
   // dollhouse curb like the other rooms.
   const plasterTex = makeCanvas(512, 512, (c, w, h) => {
     c.fillStyle = "#f8f3e6";
@@ -572,173 +596,298 @@ export function createPoolDeckView(container, opts = {}) {
   plasterTex.repeat.set(6, 1);
   const wallMat = std(PALETTE.wall, { map: plasterTex, roughness: 0.95 });
 
-  // Coastal skyline for the north windows: pale sky, a teal sea
-  // band with sun glint, layered tower silhouettes - no letters,
-  // no logos, no fake text.
-  function skylineTexture(seedStart) {
-    return makeCanvas(1024, 320, (c, w, h) => {
-      const grad = c.createLinearGradient(0, 0, 0, h);
-      grad.addColorStop(0, "#9fc9de");
-      grad.addColorStop(0.55, "#cfe4e2");
-      grad.addColorStop(0.78, "#f2e3c2");
-      grad.addColorStop(1, "#e8d9b0");
-      c.fillStyle = grad;
-      c.fillRect(0, 0, w, h);
+  // Open sky for the two open edges: big backdrop paintings far
+  // beyond the parapets, one pair per edge, crossfaded by
+  // applySceneTime. Day: bright sky, fair-weather clouds, sun
+  // glare, and a distant skyline across the water. Night: stars,
+  // a haloed moon, and the same skyline window-lit over a warm
+  // scatter of city lights below. No letters, no logos, no fake
+  // text.
+  function skyTexture(seedStart, nightSky) {
+    return makeCanvas(1024, 384, (c, w, h) => {
       let seed = seedStart;
       const rnd = () => {
         seed = (seed * 16807) % 2147483647;
         return seed / 2147483647;
       };
-      // Sea band along the bottom with sparkle.
-      c.fillStyle = "#3d9db4";
-      c.fillRect(0, h * 0.86, w, h * 0.14);
-      c.fillStyle = "rgba(255,252,240,.5)";
-      for (let s = 0; s < 130; s++) c.fillRect(rnd() * w, h * 0.87 + rnd() * h * 0.11, 3 + rnd() * 7, 1.4);
-      // Two silhouette layers of towers on the far shore.
-      for (const layer of [{ base: 0.88, min: 0.3, max: 0.55, col: "#7d99ac" },
-                           { base: 0.9, min: 0.2, max: 0.42, col: "#54707f" }]) {
+      const grad = c.createLinearGradient(0, 0, 0, h);
+      if (nightSky) {
+        grad.addColorStop(0, "#070f28");
+        grad.addColorStop(0.55, "#14264e");
+        grad.addColorStop(0.78, "#2c3358");
+        grad.addColorStop(0.9, "#57403e");
+        grad.addColorStop(1, "#3a2c33");
+      } else {
+        grad.addColorStop(0, "#6fb1de");
+        grad.addColorStop(0.5, "#a8d2ec");
+        grad.addColorStop(0.78, "#dcefe9");
+        grad.addColorStop(0.92, "#f6e7c0");
+        grad.addColorStop(1, "#e9d9ae");
+      }
+      c.fillStyle = grad;
+      c.fillRect(0, 0, w, h);
+      if (nightSky) {
+        // Stars in the upper sky.
+        for (let s = 0; s < 190; s++) {
+          c.fillStyle = "rgba(255,252,240,.8)";
+          c.globalAlpha = 0.25 + rnd() * 0.75;
+          c.fillRect(rnd() * w, rnd() * h * 0.55, rnd() > 0.85 ? 2.2 : 1.3, 1.3);
+        }
+        c.globalAlpha = 1;
+        // The moon, high over the city, with a soft halo and a
+        // few crater smudges.
+        const mx = w * 0.7, my = h * 0.2;
+        const halo = c.createRadialGradient(mx, my, 8, mx, my, 74);
+        halo.addColorStop(0, "rgba(230,238,255,.5)");
+        halo.addColorStop(1, "rgba(230,238,255,0)");
+        c.fillStyle = halo;
+        c.beginPath(); c.arc(mx, my, 74, 0, 7); c.fill();
+        c.fillStyle = "#eef3ff";
+        c.beginPath(); c.arc(mx, my, 26, 0, 7); c.fill();
+        c.fillStyle = "rgba(178,196,230,.5)";
+        c.beginPath(); c.arc(mx - 8, my - 5, 5.5, 0, 7); c.fill();
+        c.beginPath(); c.arc(mx + 9, my + 8, 4, 0, 7); c.fill();
+        c.beginPath(); c.arc(mx + 3, my - 12, 3.2, 0, 7); c.fill();
+      } else {
+        // Soft fair-weather clouds.
+        for (let i = 0; i < 26; i++) {
+          const cx = rnd() * w, cy = rnd() * h * 0.42, cr = 22 + rnd() * 46;
+          const puff = c.createRadialGradient(cx, cy, 0, cx, cy, cr);
+          puff.addColorStop(0, "rgba(255,255,255,.75)");
+          puff.addColorStop(1, "rgba(255,255,255,0)");
+          c.fillStyle = puff;
+          c.beginPath(); c.arc(cx, cy, cr, 0, 7); c.fill();
+        }
+        // Sun glare, high and soft.
+        const sx = w * 0.3, sy = h * 0.16;
+        const glare = c.createRadialGradient(sx, sy, 4, sx, sy, 120);
+        glare.addColorStop(0, "rgba(255,246,214,.85)");
+        glare.addColorStop(1, "rgba(255,246,214,0)");
+        c.fillStyle = glare;
+        c.beginPath(); c.arc(sx, sy, 120, 0, 7); c.fill();
+      }
+      // Distant skyline along the horizon (at 80% of the
+      // painting): two silhouette layers - window-lit amber at
+      // night, pale glass by day.
+      const horizon = h * 0.8;
+      for (const layer of [{ min: 0.16, max: 0.34, col: nightSky ? "#0d1730" : "#8fa9bd" },
+                           { min: 0.1, max: 0.24, col: nightSky ? "#081020" : "#68849c" }]) {
         let x = -10;
         while (x < w + 10) {
-          const bw = 36 + rnd() * 60;
+          const bw = 34 + rnd() * 62;
           const bh = h * (layer.min + rnd() * (layer.max - layer.min));
           c.fillStyle = layer.col;
-          c.fillRect(x, h * layer.base - bh, bw, bh);
-          for (let wy = h * layer.base - bh + 8; wy < h * layer.base - 10; wy += 11) {
-            for (let wx = x + 5; wx < x + bw - 6; wx += 10) {
-              if (rnd() > 0.5) continue;
-              c.fillStyle = "rgba(255,240,205,.85)";
-              c.fillRect(wx, wy, 4.5, 6);
+          c.fillRect(x, horizon - bh, bw, bh);
+          for (let wy = horizon - bh + 7; wy < horizon - 8; wy += 10) {
+            for (let wx = x + 4; wx < x + bw - 5; wx += 9) {
+              if (nightSky ? rnd() > 0.45 : rnd() > 0.6) continue;
+              c.fillStyle = nightSky ? "rgba(255,183,102,.9)" : "rgba(240,248,252,.5)";
+              c.fillRect(wx, wy, 3.6, 5);
             }
           }
-          x += bw + 4 + rnd() * 14;
+          x += bw + 4 + rnd() * 16;
         }
+      }
+      // Below the horizon the city falls away: muted rooftop
+      // blocks by day, a scatter of streetlight dots over dark
+      // rooftops at night, and a teal sea glint by day.
+      c.fillStyle = nightSky ? "#0a0f1e" : "#a7b6ac";
+      c.fillRect(0, horizon, w, h - horizon);
+      if (nightSky) {
+        for (let s = 0; s < 420; s++) {
+          c.fillStyle = rnd() > 0.3 ? "rgba(255,170,90,.75)" : "rgba(255,230,180,.6)";
+          c.fillRect(rnd() * w, horizon + 3 + rnd() * (h - horizon - 6), 2.2, 1.6);
+        }
+      } else {
+        c.fillStyle = "rgba(90,110,105,.35)";
+        for (let s = 0; s < 90; s++) c.fillRect(rnd() * w, horizon + rnd() * (h - horizon - 8), 12 + rnd() * 30, 3 + rnd() * 5);
+        c.fillStyle = "rgba(61,157,180,.5)";
+        c.fillRect(w * 0.62, horizon + 4, w * 0.3, 5);
+        c.fillStyle = "rgba(255,252,240,.55)";
+        for (let s = 0; s < 60; s++) c.fillRect(w * 0.62 + rnd() * w * 0.3, horizon + 4 + rnd() * 4, 3 + rnd() * 6, 1.2);
       }
     });
   }
-  const skylineMat = new THREE.MeshStandardMaterial({
-    color: 0x2a3138, emissive: 0xffffff, roughness: 1,
-    emissiveMap: skylineTexture(53), emissiveIntensity: 0.9,
-  });
-  const skyline = new THREE.Mesh(new THREE.PlaneGeometry(46, 6.4), skylineMat);
-  skyline.position.set(0, 2.6, -HZ - 1.15);
-  room.add(skyline);
+  function skyMats(seed) {
+    return {
+      day: new THREE.MeshBasicMaterial({
+        map: skyTexture(seed, false), transparent: true, depthWrite: false,
+      }),
+      night: new THREE.MeshBasicMaterial({
+        map: skyTexture(seed + 7, true), transparent: true, depthWrite: false,
+      }),
+    };
+  }
+  const skyN = skyMats(53);
+  const skyE = skyMats(97);
+  const skyGeo = new THREE.PlaneGeometry(130, 44);
+  function skyPlane(mat, east, back) {
+    const m = new THREE.Mesh(skyGeo, mat);
+    if (east) {
+      m.rotation.y = -Math.PI / 2;
+      m.position.set(HX + 16 + back, 6, 0);
+    } else {
+      m.position.set(0, 6, -HZ - 16 - back);
+    }
+    room.add(m);
+    return m;
+  }
+  // Night paintings sit a step behind the day ones so the
+  // transparent sort keeps the twilight crossfade clean.
+  skyPlane(skyN.night, false, 0.4);
+  skyPlane(skyN.day, false, 0);
+  skyPlane(skyE.night, true, 0.4);
+  skyPlane(skyE.day, true, 0);
 
-  // Sunset for the west glass: a low sun over a dark sea band, the
-  // sky running violet to amber - the room's evening face.
-  const sunsetTex = makeCanvas(1024, 320, (c, w, h) => {
+  // North and east deck edges: a low stone parapet with a glass
+  // balustrade and a teak handrail - enough edge to read as a
+  // rooftop and to lean on, low enough that the sky owns the
+  // view. (The server footprints already bound the room; this is
+  // purely the visible edge.)
+  const glassMat = new THREE.MeshStandardMaterial({
+    color: 0xdcecff, transparent: true, opacity: 0.16, roughness: 0.08,
+  });
+  function parapetRun(len) {
+    const g = new THREE.Group();
+    g.add(box(len, 0.55, WALL_T, wallMat, 0, 0.275, 0));
+    g.add(box(len + 0.16, 0.1, WALL_T + 0.2, trimMat, 0, 0.6, 0));
+    const glass = box(len - 0.3, 0.52, 0.05, glassMat, 0, 0.91, 0);
+    glass.castShadow = false;
+    g.add(glass);
+    for (let px = -len / 2 + 1.1; px < len / 2 - 0.5; px += 3.7) {
+      g.add(box(0.08, 0.58, 0.08, trimMat, px, 0.92, 0, false));
+    }
+    g.add(box(len, 0.08, 0.18, trimMat, 0, 1.24, 0));
+    return g;
+  }
+  const parapetN = parapetRun(ROOM_W + 2 * WALL_T);
+  parapetN.position.set(0, 0, -HZ - WALL_T / 2);
+  room.add(parapetN);
+  // One thin aqua neon strip tucked under the north parapet cap:
+  // the sparing in-room neon accent, lit by applySceneTime.
+  const neonAquaMat = new THREE.MeshStandardMaterial({
+    color: 0x53d8e6, emissive: 0x53d8e6, emissiveIntensity: 0.6, roughness: 0.5,
+  });
+  room.add(box(37, 0.05, 0.05, neonAquaMat, 0, 0.5, -HZ + 0.06, false));
+
+  // West edge: the hotel tower itself rises past the deck - one
+  // full-height exterior facade climbing out of frame (TOWER_H
+  // is several times WALL_H, past the camera's reach), so the
+  // deck reads as the top floor tucked against the tower. The
+  // window grid is dark glass by day; after dark about half the
+  // windows kindle warm (facadeMat's emissiveMap, driven by
+  // applySceneTime). The tower casts no shadow - the sun belongs
+  // to the deck.
+  const TOWER_H = 26;
+  const FACADE_COLS = 10, FACADE_ROWS = 18;
+  function facadeWindowRect(i, j, w, h) {
+    const mx = w * 0.06, my = h * 0.03;
+    const cw = (w - mx * 2) / FACADE_COLS, ch = (h - my * 2) / FACADE_ROWS;
+    return [mx + i * cw + cw * 0.22, my + j * ch + ch * 0.2, cw * 0.56, ch * 0.6];
+  }
+  const facadeTex = makeCanvas(1024, 1024, (c, w, h) => {
     const grad = c.createLinearGradient(0, 0, 0, h);
-    grad.addColorStop(0, "#3a3560");
-    grad.addColorStop(0.42, "#a04a68");
-    grad.addColorStop(0.72, "#e2707a");
-    grad.addColorStop(0.92, "#f2a65a");
-    grad.addColorStop(1, "#7a4460");
+    grad.addColorStop(0, "#ded2ba");
+    grad.addColorStop(1, "#cfc0a2");
     c.fillStyle = grad;
     c.fillRect(0, 0, w, h);
-    let seed = 83;
+    let seed = 41;
     const rnd = () => {
       seed = (seed * 16807) % 2147483647;
       return seed / 2147483647;
     };
-    // Stars up top.
-    c.fillStyle = "rgba(255,252,240,.65)";
-    for (let s = 0; s < 46; s++) c.fillRect(rnd() * w, rnd() * h * 0.3, 1.6, 1.6);
-    // The sun, low and large, with a halo.
-    c.fillStyle = "rgba(255,190,110,.28)";
-    c.beginPath(); c.arc(w * 0.46, h * 0.8, 62, 0, 7); c.fill();
-    c.fillStyle = "#ffd9a0";
-    c.beginPath(); c.arc(w * 0.46, h * 0.8, 38, 0, 7); c.fill();
-    // Sea band with the sun's reflection streak.
-    c.fillStyle = "#2e2440";
-    c.fillRect(0, h * 0.86, w, h * 0.14);
-    for (let s = 0; s < 90; s++) {
-      const rx = w * 0.46 + (rnd() - 0.5) * 90 * (0.4 + rnd());
-      c.fillStyle = rnd() > 0.4 ? "rgba(255,190,110,.5)" : "rgba(255,252,240,.3)";
-      c.fillRect(rx, h * 0.87 + rnd() * h * 0.11, 4 + rnd() * 9, 1.5);
+    // Stone speckle and panel seams on the window grid.
+    for (let s = 0; s < 2600; s++) {
+      c.fillStyle = rnd() > 0.5 ? "rgba(140,122,90,.06)" : "rgba(255,252,244,.06)";
+      c.fillRect(rnd() * w, rnd() * h, 1.6, 1.6);
     }
-    // A dark headland on the left.
-    c.fillStyle = "#241d33";
-    c.beginPath();
-    c.moveTo(0, h * 0.86);
-    c.lineTo(w * 0.2, h * 0.86);
-    c.lineTo(w * 0.13, h * 0.68);
-    c.lineTo(w * 0.05, h * 0.62);
-    c.lineTo(0, h * 0.66);
-    c.closePath();
-    c.fill();
+    c.strokeStyle = "rgba(120,104,76,.35)";
+    c.lineWidth = 2;
+    const mx = w * 0.06, my = h * 0.03;
+    const cw = (w - mx * 2) / FACADE_COLS, ch = (h - my * 2) / FACADE_ROWS;
+    for (let i = 0; i <= FACADE_COLS; i++) {
+      c.beginPath(); c.moveTo(mx + i * cw, 0); c.lineTo(mx + i * cw, h); c.stroke();
+    }
+    for (let j = 0; j <= FACADE_ROWS; j++) {
+      c.beginPath(); c.moveTo(0, my + j * ch); c.lineTo(w, my + j * ch); c.stroke();
+    }
+    // Windows: dark blue-grey glass, a few catching the sky.
+    for (let i = 0; i < FACADE_COLS; i++) {
+      for (let j = 0; j < FACADE_ROWS; j++) {
+        const [x, y, ww, wh] = facadeWindowRect(i, j, w, h);
+        const wg = c.createLinearGradient(0, y, 0, y + wh);
+        const lit = rnd() > 0.82;
+        wg.addColorStop(0, lit ? "#5a748e" : "#33475e");
+        wg.addColorStop(1, lit ? "#42586e" : "#22303f");
+        c.fillStyle = wg;
+        c.fillRect(x, y, ww, wh);
+        c.fillStyle = "rgba(255,255,255,.13)";
+        c.beginPath();
+        c.moveTo(x, y + wh * 0.72);
+        c.lineTo(x + ww * 0.55, y);
+        c.lineTo(x + ww * 0.85, y);
+        c.lineTo(x, y + wh);
+        c.closePath();
+        c.fill();
+        c.strokeStyle = "rgba(40,32,20,.55)";
+        c.lineWidth = 2.5;
+        c.strokeRect(x, y, ww, wh);
+      }
+    }
   });
-  const sunsetMat = new THREE.MeshStandardMaterial({
-    color: 0x241d2e, emissive: 0xffffff, roughness: 1,
-    emissiveMap: sunsetTex, emissiveIntensity: 0.95,
+  const facadeGlowTex = makeCanvas(1024, 1024, (c, w, h) => {
+    c.fillStyle = "#000000";
+    c.fillRect(0, 0, w, h);
+    let seed = 97;
+    const rnd = () => {
+      seed = (seed * 16807) % 2147483647;
+      return seed / 2147483647;
+    };
+    // The same grid as facadeTex: about half the windows lit
+    // warm, a rare few cool white, the rest dark.
+    for (let i = 0; i < FACADE_COLS; i++) {
+      for (let j = 0; j < FACADE_ROWS; j++) {
+        const r = rnd();
+        if (r > 0.52) continue;
+        const [x, y, ww, wh] = facadeWindowRect(i, j, w, h);
+        const wg = c.createLinearGradient(0, y, 0, y + wh);
+        if (r > 0.47) {
+          wg.addColorStop(0, "#dfe9f5");
+          wg.addColorStop(1, "#b9c9dd");
+        } else {
+          wg.addColorStop(0, "#ffc987");
+          wg.addColorStop(1, "#ff9e50");
+        }
+        c.fillStyle = wg;
+        c.globalAlpha = 0.8 + rnd() * 0.2;
+        c.fillRect(x, y, ww, wh);
+      }
+    }
+    c.globalAlpha = 1;
   });
-  const sunset = new THREE.Mesh(new THREE.PlaneGeometry(30, 6.8), sunsetMat);
-  sunset.rotation.y = Math.PI / 2;
-  sunset.position.set(-HX - 1.15, 2.7, 0);
-  room.add(sunset);
+  const facadeMat = new THREE.MeshStandardMaterial({
+    map: facadeTex, emissive: 0xffbe78, emissiveMap: facadeGlowTex,
+    emissiveIntensity: 0, roughness: 0.92,
+  });
+  const towerSideMat = std(0xcabfa5, { roughness: 0.95 });
+  const tower = new THREE.Mesh(
+    new THREE.BoxGeometry(WALL_T, TOWER_H, ROOM_H + 2 * WALL_T),
+    [facadeMat, towerSideMat, towerSideMat, towerSideMat, towerSideMat, towerSideMat]
+  );
+  tower.position.set(-HX - WALL_T / 2, TOWER_H / 2, 0);
+  tower.receiveShadow = true;
+  room.add(tower);
 
-  // Back wall segments around the windows: sill strip, header
-  // strip, and the pillars between openings. Window openings run
-  // y 1.0 to 3.6, centered at x -16, -8, 0, 8, 16, each 4.4 wide -
-  // the same rhythm as Tokyo's back wall.
-  room.add(box(ROOM_W + 2 * WALL_T, 1.0, WALL_T, wallMat, 0, 0.5, -HZ - WALL_T / 2));
-  room.add(box(ROOM_W + 2 * WALL_T, WALL_H - 3.6, WALL_T, wallMat, 0, (WALL_H + 3.6) / 2, -HZ - WALL_T / 2));
-  for (const [px, pw] of [[-19.1, 1.8], [-12, 3.6], [-4, 3.6], [4, 3.6], [12, 3.6], [19.1, 1.8]]) {
-    room.add(box(pw, 2.6, WALL_T, wallMat, px, 2.3, -HZ - WALL_T / 2));
+  // East parapet: two runs of the north parapet's section,
+  // parted at the entrance from the Lobby (opening z -1.12 to
+  // 1.12 - server 282 to 338 on the east edge), where the door
+  // frame below stands as the rooftop entry gate.
+  for (const [zc, len] of [[-6.76, 11.28], [6.76, 11.28]]) {
+    const p = parapetRun(len);
+    p.rotation.y = Math.PI / 2;
+    p.position.set(HX + WALL_T / 2, 0, zc);
+    room.add(p);
   }
-  // Window frames: teak mullions over each opening, plus a faint
-  // glass sheen and a deep sill.
-  const glassMat = new THREE.MeshStandardMaterial({
-    color: 0xdcecff, transparent: true, opacity: 0.1, roughness: 0.08,
-  });
-  for (const wx of [-16, -8, 0, 8, 16]) {
-    const g = new THREE.Group();
-    g.add(box(4.6, 0.14, 0.14, trimMat, 0, 1.0, 0));
-    g.add(box(4.6, 0.14, 0.14, trimMat, 0, 3.6, 0));
-    g.add(box(0.14, 2.74, 0.14, trimMat, -2.2, 2.3, 0));
-    g.add(box(0.14, 2.74, 0.14, trimMat, 2.2, 2.3, 0));
-    for (const mx of [-1.1, 0, 1.1]) g.add(box(0.07, 2.6, 0.08, trimMat, mx, 2.3, 0, false));
-    for (const my of [1.87, 2.73]) g.add(box(4.4, 0.07, 0.08, trimMat, 0, my, 0, false));
-    g.add(box(4.7, 0.09, 0.5, trimMat, 0, 0.97, 0.18));
-    const glass = new THREE.Mesh(new THREE.PlaneGeometry(4.4, 2.6), glassMat);
-    glass.position.set(0, 2.3, -0.06);
-    g.add(glass);
-    g.position.set(wx, 0, -HZ + 0.05);
-    room.add(g);
-  }
-  // One thin aqua neon strip along the window header: the sparing
-  // in-room neon accent, lit by applySceneTime.
-  const neonAquaMat = new THREE.MeshStandardMaterial({
-    color: 0x53d8e6, emissive: 0x53d8e6, emissiveIntensity: 0.6, roughness: 0.5,
-  });
-  room.add(box(37, 0.05, 0.05, neonAquaMat, 0, 3.78, -HZ + 0.14, false));
-
-  // West wall: solid segments around the sunset glass (opening
-  // z -8.8 to 8.0, y 0.9 to 3.8), mullions, and a deep sill guests
-  // can almost sit on.
-  room.add(box(WALL_T, WALL_H, 3.6, wallMat, -HX - WALL_T / 2, WALL_H / 2, -10.6));
-  room.add(box(WALL_T, WALL_H, 4.4, wallMat, -HX - WALL_T / 2, WALL_H / 2, 10.2));
-  room.add(box(WALL_T, 0.9, 16.8, wallMat, -HX - WALL_T / 2, 0.45, -0.4));
-  room.add(box(WALL_T, WALL_H - 3.8, 16.8, wallMat, -HX - WALL_T / 2, (WALL_H + 3.8) / 2, -0.4));
-  {
-    const g = new THREE.Group();
-    for (let mz = -7.35; mz <= 7.4; mz += 2.1) g.add(box(0.08, 2.9, 0.07, trimMat, 0, 2.35, mz, false));
-    g.add(box(0.08, 0.07, 16.8, trimMat, 0, 2.35, 0, false));
-    g.add(box(0.14, 0.14, 17.0, trimMat, 0, 0.9, 0));
-    g.add(box(0.14, 0.14, 17.0, trimMat, 0, 3.8, 0));
-    g.add(box(0.5, 0.09, 17.0, trimMat, 0.18, 0.86, 0));
-    const glass = new THREE.Mesh(new THREE.PlaneGeometry(16.8, 2.9), glassMat);
-    glass.rotation.y = Math.PI / 2;
-    glass.position.set(-0.06, 2.35, 0);
-    g.add(glass);
-    g.position.set(-HX + 0.05, 0, -0.4);
-    room.add(g);
-  }
-
-  // East wall with the entrance from the Lobby: two solid runs and
-  // a header over the doorway (opening z -1.12 to 1.12, up to
-  // y 2.7 - server 282 to 338 on the east edge).
-  room.add(box(WALL_T, WALL_H, 11.28, wallMat, HX + WALL_T / 2, WALL_H / 2, -6.76));
-  room.add(box(WALL_T, WALL_H, 11.28, wallMat, HX + WALL_T / 2, WALL_H / 2, 6.76));
-  room.add(box(WALL_T, WALL_H - 2.7, 2.24, wallMat, HX + WALL_T / 2, (WALL_H + 2.7) / 2, 0));
   {
     const g = new THREE.Group();
     // Frame posts and lintel in teak.
@@ -766,11 +915,10 @@ export function createPoolDeckView(container, opts = {}) {
     g.position.set(HX, 0, 0);
     room.add(g);
   }
-  // Front curb, cap trim and baseboards.
+  // Front curb and baseboards. (No cap trims anymore: the
+  // parapets carry their own caps and the tower runs out of
+  // frame.)
   room.add(box(ROOM_W + 2 * WALL_T, 0.9, WALL_T, std(PALETTE.curb), 0, 0.45, HZ + WALL_T / 2));
-  room.add(box(ROOM_W + 2 * WALL_T, 0.18, WALL_T + 0.15, trimMat, 0, WALL_H + 0.09, -HZ - WALL_T / 2));
-  room.add(box(WALL_T + 0.15, 0.18, ROOM_H, trimMat, -HX - WALL_T / 2, WALL_H + 0.09, 0));
-  room.add(box(WALL_T + 0.15, 0.18, ROOM_H, trimMat, HX + WALL_T / 2, WALL_H + 0.09, 0));
   room.add(box(ROOM_W + 2 * WALL_T, 0.22, WALL_T + 0.12, trimMat, 0, 1.0, HZ + WALL_T / 2));
   room.add(box(ROOM_W, 0.22, 0.1, trimMat, 0, 0.11, -HZ + 0.05, false));
   room.add(box(0.1, 0.22, ROOM_H, trimMat, -HX + 0.05, 0.11, 0, false));

@@ -148,9 +148,11 @@ async function main() {
       check("restaurant-two portal open into room restaurant-two", !!ember && ember.state === "open" && ember.target === "restaurant-two");
       const tepp = portals.find((p) => p.id === "restaurant-one");
       check("restaurant-one portal open into room restaurant-one", !!tepp && tepp.state === "open" && tepp.target === "restaurant-one");
+      const gym = portals.find((p) => p.id === "gym");
+      check("gym portal open into room gym", !!gym && gym.state === "open" && gym.target === "gym");
       check(
         "other portals locked, no target",
-        portals.every((p) => p.id === "cafe" || p.id === "pool-deck" || p.id === "nightclub" || p.id === "garden-terrace" || p.id === "restaurant-two" || p.id === "restaurant-one" || (p.state === "locked" && p.target === null))
+        portals.every((p) => p.id === "cafe" || p.id === "pool-deck" || p.id === "nightclub" || p.id === "garden-terrace" || p.id === "restaurant-two" || p.id === "restaurant-one" || p.id === "gym" || (p.state === "locked" && p.target === null))
       );
       check(
         "portals carry name + position",

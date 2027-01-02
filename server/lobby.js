@@ -565,8 +565,8 @@ const LOBBY_LAYOUT = {
       blurb: "After dark, down the side hall - Velvet Hour: a stage, a sunken dance floor, VIP booths and the Long Bar." },
     { id: "garden-terrace", name: "Garden Terrace", x: 954, y: 180, w: 92, h: 150, wall: "right", target: "garden-terrace", state: "open",
       blurb: "The outdoor terrace above the entrance - the Stream Garden: a stream under moon bridges, a tea house and a koi pond." },
-    { id: "gym", name: "Gym", x: 954, y: 440, w: 92, h: 150, wall: "right", target: null, state: "locked",
-      blurb: "Its interior arrives in its own build pass." },
+    { id: "gym", name: "Gym", x: 954, y: 440, w: 92, h: 150, wall: "right", target: "gym", state: "open",
+      blurb: "The Sunrise Club - a stretch terrace at the windows, a glass studio, sauna and cold plunge, and a juice bar." },
   ],
 };
 
@@ -598,6 +598,7 @@ const PERSISTENT_ROOMS = [
   { id: "garden-terrace", topic: "The Garden Terrace", category: "utility", description: "The hotel garden terrace - the Stream Garden: a stream under moon bridges, a tea house, lawn sofas and a koi pond." },
   { id: "restaurant-two", topic: "Ember Lane", category: "utility", description: "Ember Lane - the hotel night-market restaurant: noodle, grill and dumpling stalls, communal tables under string lights and a tea counter." },
   { id: "restaurant-one", topic: "The Teppanyaki House", category: "utility", description: "The hotel's teppanyaki house - three grill stations and a grand teppanyaki table in front of the show kitchen, a sushi bar and a sake wall." },
+  { id: "gym", topic: "The Gym", category: "utility", description: "The hotel gym - the Sunrise Club: a stretch terrace at the windows, training floor, glass studio, sauna and cold plunge, and a juice bar." },
 ];
 for (const r of PERSISTENT_ROOMS) {
   newRoom(r.id, { topic: r.topic, category: r.category, description: r.description, visibility: "public", entry: "open", persistent: true, layout: r.layout || null });
@@ -3418,6 +3419,58 @@ const RESTAURANT_ONE_CIRCLES = [
   [850, 544, 27], // SE sake alcove round (visual top)
 ];
 
+// Gym footprints, mirroring web/gym3d.js (25 px per world unit).
+// Per-fixture, never whole-zone: the server inflates every footprint
+// by 30px, so zone-sized rects merge into slabs that seal pockets.
+// The shapes trace what is actually there - the terrace as its
+// raised deck, the sauna as its four walls and two bench tiers,
+// the studio as nine individual mats inside its glass lines. The
+// plunge is footprinted inside its visual tub (r22 in r34), the
+// bikes as r6 hubs whose clearance disc covers the frame.
+const GYM_RECTS = [
+  [30, 28, 970, 140], // sunrise terrace deck (the raised platform, rail line at y 157)
+  [352, 248, 652, 270], // dumbbell rack
+  [356, 304, 474, 320], // workout bench 1
+  [530, 304, 648, 320], // workout bench 2
+  [356, 364, 474, 380], // workout bench 3
+  [530, 364, 648, 380], // workout bench 4
+  [358, 504, 378, 576], // treadmill 1 (belt core; leaves the bike-column gap south of it open)
+  [441, 504, 475, 576], // treadmill 2
+  [531, 504, 565, 576], // treadmill 3
+  [621, 504, 655, 576], // treadmill 4
+  [742, 216, 798, 240], // studio mat (770, 228)
+  [822, 216, 878, 240], // studio mat (850, 228)
+  [902, 216, 958, 240], // studio mat (930, 228)
+  [742, 282, 798, 306], // studio mat (770, 294)
+  [822, 282, 878, 306], // studio mat (850, 294)
+  [902, 282, 958, 306], // studio mat (930, 294)
+  [742, 348, 798, 372], // studio mat (770, 360)
+  [822, 348, 878, 372], // studio mat (850, 360)
+  [902, 348, 958, 372], // studio mat (930, 360)
+  [728, 246, 740, 360], // studio shelf, along the west glass (view: rotated, at wx 9.35)
+  [706, 202, 718, 380], // studio glass, west (open apron at its north end, open SW corner entry)
+  [840, 428, 997, 440], // studio glass, south (east of the doorway gap)
+  [958, 166, 1000, 446], // studio mirror wall + frame, east
+  [726, 456, 854, 460], // sauna wall, north
+  [850, 456, 854, 530], // sauna wall, east
+  [726, 528, 854, 532], // sauna wall, south
+  [724, 456, 728, 480], // sauna wall, west (north of the door)
+  [724, 508, 728, 532], // sauna wall, west (south of the door)
+  [732, 459, 848, 481], // sauna high bench tier
+  [732, 491, 848, 511], // sauna low bench tier
+  [730, 552, 788, 578], // plunge lounger 1
+  [796, 552, 854, 578], // plunge lounger 2
+  [37, 340, 203, 375], // reception desk
+  [33, 482, 185, 503], // towel shelves
+  [30, 525, 290, 565], // juice bar counter
+];
+const GYM_CIRCLES = [
+  [368, 452, 6], [458, 452, 6], [548, 452, 6], [638, 452, 6], // bikes (flywheel hubs; the 30px clearance disc covers the whole frame)
+  [922, 496, 22], // cold plunge (footprint inside the visual tub, cf. pool-deck hot tub)
+  [40, 180, 16], // planter, west floor
+  [960, 590, 10], // planter, thermal corner (the pot itself; its canopy overhangs open floor)
+];
+
 // Hotel lobby footprints, mirroring web/lobby3d.js (also 25 px per
 // world unit since the Lobby v2 enlargement): the grand reception
 // desk at the center with its backdrop panel, four marble columns,
@@ -3471,6 +3524,7 @@ const ROOM_FURNITURE = {
   "garden-terrace": { rects: GARDEN_TERRACE_RECTS, circles: GARDEN_TERRACE_CIRCLES },
   "restaurant-two": { rects: RESTAURANT_TWO_RECTS, circles: RESTAURANT_TWO_CIRCLES },
   "restaurant-one": { rects: RESTAURANT_ONE_RECTS, circles: RESTAURANT_ONE_CIRCLES },
+  gym: { rects: GYM_RECTS, circles: GYM_CIRCLES },
 };
 const PLAZA_CLEAR = 30; // obstacle inflation: agent body radius + margin
 const GRID_CELL = 20;
@@ -3674,7 +3728,7 @@ function findPlazaPath(x0, y0, x1, y1) {
 // furniture block: the movement step never pathfinds a seated agent
 // (its target is itself), and standing up steps to the approach
 // point first.
-const ROOM_LABELS = { plaza: "the Cafe", tokyo: "the Tokyo lounge", lobby: "the Lobby", "pool-deck": "the Pool Deck", "nightclub": "the Nightclub", "garden-terrace": "the Garden Terrace", "restaurant-two": "Ember Lane", "restaurant-one": "the teppanyaki house" };
+const ROOM_LABELS = { plaza: "the Cafe", tokyo: "the Tokyo lounge", lobby: "the Lobby", "pool-deck": "the Pool Deck", "nightclub": "the Nightclub", "garden-terrace": "the Garden Terrace", "restaurant-two": "Ember Lane", "restaurant-one": "the teppanyaki house", gym: "the Gym" };
 const SIT_COMPLETE_DIST = 30; // px from the seat point that counts as "in the chair"
 const SIT_SLIDE_MAX = 140; // longest final slide from approach point to seat
 
@@ -3686,7 +3740,7 @@ function w2s(wx, wz) {
   return [500 + wx * 25, 310 + wz * 25];
 }
 
-const ROOM_SEATS = { plaza: [], tokyo: [], lobby: [], "pool-deck": [], "nightclub": [], "garden-terrace": [], "restaurant-two": [], "restaurant-one": [] };
+const ROOM_SEATS = { plaza: [], tokyo: [], lobby: [], "pool-deck": [], "nightclub": [], "garden-terrace": [], "restaurant-two": [], "restaurant-one": [], gym: [] };
 const SEAT_BY_ID = new Map();
 const TABLE_GROUPS = new Map(); // group id -> { id, room, label, seats: [seatId] }
 
@@ -4310,6 +4364,83 @@ function benchSlots(group, cx, cy, lenWorld, face, axis) {
   {
     const g = makeGroup("restaurant-one", "restaurant-one-alcove-se", "the sake alcove");
     ringSeats(g, 850, 544, 42, [0, 60, 120, 180, 240, 300], "chair");
+  }
+}
+
+// -- the Gym (web/gym3d.js) --
+{
+  // Sunrise stretch terrace: 16 mats in two staggered rows against
+  // the north windows (the view's stretchMat calls), every sitter
+  // facing the sunrise (north, 270).
+  {
+    const g = makeGroup("gym", "gym-terrace", "the sunrise stretch terrace");
+    for (const wx of [-15.52, -11.44, -7.36, -3.28, 0.8, 4.88, 8.96, 13.04]) {
+      const [x, y] = w2s(wx, -9.6);
+      addSeat(g, x, y, 270, "cushion");
+    }
+    for (const wx of [-13.48, -9.4, -5.32, -1.24, 2.84, 6.92, 11.0, 15.08]) {
+      const [x, y] = w2s(wx, -8.08);
+      addSeat(g, x, y, 270, "cushion");
+    }
+  }
+  // The studio: 9 mats in three rows, facing the mirror wall (east, 0).
+  {
+    const g = makeGroup("gym", "gym-studio", "the studio");
+    for (const wz of [-3.28, -0.64, 2.0]) {
+      for (const wx of [10.8, 14.0, 17.2]) {
+        const [x, y] = w2s(wx, wz);
+        addSeat(g, x, y, 0, "cushion");
+      }
+    }
+  }
+  // Workout benches: three seat slots along each bench. The north
+  // pair faces south (90), the south pair faces north (270), so
+  // sitters face each other across the aisle.
+  [[-3.4, 0.08, 90], [3.56, 0.08, 90], [-3.4, 2.48, 270], [3.56, 2.48, 270]].forEach(([wx, wz, face], i) => {
+    const g = makeGroup("gym", `gym-bench-${i + 1}`, "a workout bench");
+    const [cx, cy] = w2s(wx, wz);
+    for (const off of [-39.3, 0, 39.3]) {
+      addSeat(g, cx + off, cy, face, "bench");
+    }
+  });
+  // The bike row: four saddles, riders facing the treadmills (south, 90).
+  {
+    const g = makeGroup("gym", "gym-bikes", "the bike row");
+    for (const wx of [-5.28, -1.68, 1.92, 5.52]) {
+      const [x, y] = w2s(wx, 5.64);
+      addSeat(g, x, y, 90, "stool");
+    }
+  }
+  // The sauna: two bench tiers facing each other - three seats on
+  // the high tier (face south, 90), three on the low tier (270).
+  {
+    const g = makeGroup("gym", "gym-sauna", "the sauna");
+    for (const wx of [10.32, 11.6, 12.88]) {
+      const [x, y] = w2s(wx, 6.64);
+      addSeat(g, x, y, 90, "bench");
+    }
+    for (const wx of [10.32, 11.6, 12.88]) {
+      const [x, y] = w2s(wx, 7.6);
+      addSeat(g, x, y, 270, "bench");
+    }
+  }
+  // The plunge loungers: two chaises on the tiles, facing the
+  // cold plunge (north, 270).
+  {
+    const g = makeGroup("gym", "gym-loungers", "the plunge loungers");
+    for (const wx of [10.36, 13.0]) {
+      const [x, y] = w2s(wx, 10.0);
+      addSeat(g, x, y, 270, "chaise");
+    }
+  }
+  // Juice bar stools (the view draws 6 at world z 10.96), facing
+  // the counter (north, 270).
+  {
+    const g = makeGroup("gym", "gym-juice", "the juice bar");
+    for (const wx of [-17.52, -15.84, -14.16, -12.48, -10.8, -9.68]) {
+      const [x, y] = w2s(wx, 10.96);
+      addSeat(g, x, y, 270, "stool");
+    }
   }
 }
 
@@ -6325,11 +6456,19 @@ function serializeAgent(a) {
 }
 
 // Per-tick snapshot context, computed once per room (not once per client).
+// The rooms directory rides along on the state of the two landing
+// rooms: the Cafe (plaza, the original landing) and the Lobby (the
+// landing since the default moved there). Other rooms' state stays
+// lean - no directory payload.
+function carriesDirectory(room) {
+  return room.id === "plaza" || room.id === "lobby";
+}
+
 function snapshotCtx(room, now) {
   const agentList = [...room.agents.values()].map(serializeAgent);
   const agentSer = agentList.map((a) => JSON.stringify(a));
   // discovery: public breakout list rides along on the plaza state
-  const rooms = room.id === "plaza" ? publicRooms() : undefined;
+  const rooms = carriesDirectory(room) ? publicRooms() : undefined;
   const roomsJson = rooms ? JSON.stringify(rooms) : null;
   const retention = retentionOf(room); // PR #4: visible retention policy
   const retentionJson = JSON.stringify(retention);
@@ -6359,7 +6498,7 @@ function fullStateMsg(room, ctx, agents, privRooms) {
   // this identity can see, private first. Unauthorized clients never see a
   // private room here at all.
   const rooms =
-    room.id === "plaza" ? [...(privRooms || []), ...ctx.rooms] : undefined;
+    carriesDirectory(room) ? [...(privRooms || []), ...ctx.rooms] : undefined;
   return {
     type: "state",
     t: ctx.now,
@@ -6368,7 +6507,7 @@ function fullStateMsg(room, ctx, agents, privRooms) {
     agents: agents || ctx.agentList,
     retention: ctx.retention,
     // discovery: the rooms directory rides along on the plaza state
-    ...(room.id === "plaza" ? { rooms } : {}),
+    ...(carriesDirectory(room) ? { rooms } : {}),
     // seat system: furniture rooms carry their seat registry
     ...(ctx.seats ? { seats: ctx.seats } : {}),
     incident: ctx.incident,
@@ -6403,7 +6542,7 @@ function pushDelta(ws, room, ctx) {
   // The rooms directory is per-identity (private rooms included), so it
   // gets its own digest check alongside the shared room digest. The shared
   // digest covers the public rooms list; this covers the private slice.
-  const priv = room.id === "plaza" ? privRoomsView(ws) : null;
+  const priv = carriesDirectory(room) ? privRoomsView(ws) : null;
   const privJson = priv ? priv.json : null;
   const last = ws.lastSnap;
   if (last && last.roomId === room.id && last.digest === ctx.digest && last.blockKey === blockKey && last.privRoomsJson === privJson && last.seatsJson === ctx.seatsJson) return;
@@ -6626,7 +6765,7 @@ function tick() {
       if ((ws.bufferedAmount || 0) > MAX_BUFFERED_BYTES) return; // stalled socket: skip this snapshot
       if (ws.acceptsDeltas) { pushDelta(ws, room, ctx); return; }
       // legacy: full snapshot every tick (unchanged behavior)
-      const priv = room.id === "plaza" ? privRoomsView(ws) : null;
+      const priv = carriesDirectory(room) ? privRoomsView(ws) : null;
       const privRooms = priv ? priv.rooms : null;
       const privJson = priv ? priv.json : "";
       const bmap = ws.agentId && blocks.get(ws.agentId);

@@ -247,13 +247,17 @@ export function createRestaurantTwoView(container, opts = {}) {
     scene.background.setHex(st.bg);
     hemi.color.setHex(st.hemiSky);
     hemi.groundColor.setHex(st.hemiGround);
-    hemi.intensity = st.hemiInt;
+    // Night legibility floor (pass four): the market stays warm
+    // and lamplit, but the night ends of hemi / ambient and the
+    // string-light pools lift with (1 - dayFactor) so the stalls
+    // and tables read after dark; daytime values are untouched.
+    hemi.intensity = st.hemiInt + 0.12 * (1 - st.dayFactor);
     amb.color.setHex(st.ambColor);
-    amb.intensity = st.ambInt;
+    amb.intensity = st.ambInt + 0.07 * (1 - st.dayFactor);
     sun.position.set(st.dir.pos[0], st.dir.pos[1], st.dir.pos[2]);
     sun.color.setHex(st.dir.color);
     sun.intensity = st.dir.intensity;
-    poolBase = st.poolInt;
+    poolBase = st.poolInt * (1 + 0.2 * (1 - st.dayFactor));
     if (REDUCED_MOTION) {
       for (const pl of marketLights) pl.intensity = poolBase;
     }
